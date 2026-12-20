@@ -25,6 +25,8 @@ export interface Network {
   country: string;
   portal: boolean;
   control_pin: string;
+  clock_sync: boolean;
+  ntp_server: string;
 }
 
 const c = manifest.config;
@@ -33,7 +35,7 @@ export const DEFAULTS: Network = {
   hotspot_5g: c.hotspot_5g.default,
   mode: c.mode.default as Mode, ssid: c.ssid.default, psk: c.psk.default, ap_ssid: c.ap_ssid.default, ap_psk: c.ap_psk.default, channel: c.channel.default,
   channel_5g: c.channel_5g.default, band: c.band.default as Band, country: c.country.default, portal: c.portal.default,
-  control_pin: c.control_pin.default,
+  control_pin: c.control_pin.default, clock_sync: c.clock_sync.default, ntp_server: c.ntp_server.default,
 };
 /** The goggles' address on their own hotspot. */
 export const AP_ADDRESS = contract.wifi.ap_address;
@@ -100,6 +102,11 @@ export function invalid(field: Field, value: string): string | null {
       return ["0", "1", "false", "true", "off", "on"].includes(value) ? null : "must be on or off";
     case "control_pin":
       return new RegExp(`^\\d{${LIMITS.pinDigits}}$`).test(value) ? null : `must be ${LIMITS.pinDigits} digits (0 to 9)`;
+    case "clock_sync":
+      return ["0", "1", "false", "true", "off", "on"].includes(value) ? null : "must be on or off";
+    case "ntp_server":
+      // src/net_clock.c reads up to 127 bytes and refuses an empty one
+      return /^[\x21-\x7e]{1,127}$/.test(value) ? null : "must be a host name or IPv4 address, 1 to 127 characters without spaces";
   }
 }
 
@@ -119,6 +126,8 @@ export function fromConfig(cfg: Record<string, string>): Network {
     country: cfg.country || FALLBACK_COUNTRY,
     portal: cfg.portal === undefined ? DEFAULTS.portal : !["false", "off", "0"].includes(cfg.portal),
     control_pin: invalid("control_pin", cfg.control_pin ?? DEFAULTS.control_pin) ? DEFAULTS.control_pin : (cfg.control_pin ?? DEFAULTS.control_pin),
+    clock_sync: ["1", "true", "on"].includes(cfg.clock_sync ?? ""),
+    ntp_server: cfg.ntp_server ?? DEFAULTS.ntp_server,
   };
 }
 

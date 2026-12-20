@@ -76,8 +76,21 @@ static inline int wifi_dry_run(void) {
 static inline int wifi_dry_run(void) { return 0; }
 #endif
 
-/* net_cli.c */
+/* net_cli.c; net_log: a line in network.log (and on stderr); net_status_refresh: Home's status written again */
 int net_cli(int argc, char **argv);
+void net_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void net_status_refresh(void);
+
+/* net_clock.c: `network clock` (0 synced, 1 failed, 2 usage); net_clock_line: the last sync for the status, 0 when
+ * there was none; the rest is exposed for the host test */
+int net_clock(int argc, char **argv);
+int net_clock_line(char *out, size_t n, int brief);
+/* the clock_sync setting: a link that comes up starts one sync */
+int net_clock_auto_on(void);
+int ntp_reply(const unsigned char tx[8], const unsigned char *r, size_t n, long long t1, long long t4, long long *now_ms,
+              char *err, size_t en);
+int clock_payload(long long epoch, long long offset, unsigned char out[9], char *err, size_t en);
+int clock_duss_result(const char *text, char *err, size_t en);
 
 /* net_config.c: $TG_CONFIG_FILE (config/network.conf); a missing or malformed value keeps the default.
  * net_config_mode: the settings as they would be in that mode. */

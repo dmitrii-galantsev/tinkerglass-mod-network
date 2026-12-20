@@ -658,6 +658,21 @@ test("CLI: up hotspot prints the state, leaves a holder process and the state fi
     });
 });
 
+test("CLI: a link that comes up starts one clock sync of its own, only with Sync clock on connect; its status carries the last one", async () => {
+  for (const [conf, want] of [["clock_sync=1\n", 1], ["clock_sync=0\n", 0], ["", 0]] as const) {
+    const e = fakeRoot({ conf });
+    writeFileSync(join(e.run, "clock"), "id=\nok=1\nepoch=1797785236\noffset_minutes=-360\nserver=x\nauto=0\nerror=\n");
+    const up = cli(e, "up");
+    assert.equal(up.code, 0, up.err);
+    const syncs = () => commands(e).filter((l) => / clock --auto$/.test(l)).length;
+    if (want) await until("the holder starts the sync", () => syncs() === 1);
+    else await sleep(300);
+    assert.equal(syncs(), want, conf);
+    assert.match(file(e, "status"), /\ndetail=192\.168\.4\.1  ·  0 devices  ·  clock 12-20 10:47\n/);
+    cli(e, "down");
+  }
+});
+
 test("CLI: up join takes the configured network; an explicit mode overrides the configured one", () => {
   const e = fakeRoot({ conf: "mode=join\nssid=Home Net\npsk=hunter2hunter2\n" });
   const up = fields(cli(e, "up").out);

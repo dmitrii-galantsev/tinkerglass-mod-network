@@ -65,6 +65,15 @@ static void say(const char *fmt, ...) {
     }
 }
 
+void net_log(const char *fmt, ...) {
+    char b[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    say("%s", b);
+}
+
 /* never through a symlink planted in the run dir */
 static FILE *log_file(int flags) {
     char p[NET_PATH_MAX];
@@ -356,10 +365,38 @@ static void publish_portal(state_t *me, int on) {
     close(lock);
 }
 
+/* `network clock --auto` in a process of its own (it decides whether to sync: setting, Analog, another sync), so
+ * the link's own work never waits for it; the intermediate child exits at once and the holder reaps it. */
+static void clock_on_connect(void) {
+    char self[NET_PATH_MAX];
+    if (!net_clock_auto_on()) return;
+    ssize_t len = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (len <= 0) return;
+    self[len] = 0;
+    if (wifi_dry_run()) {
+        const char *argv[] = { self, "clock", "--auto", NULL };
+        sys_run(argv, 0, NULL, 0);
+        return;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        if (fork() == 0) {
+            int nul = open("/dev/null", O_RDWR | O_CLOEXEC);
+            for (int fd = 0; nul >= 0 && fd < 3; fd++) dup2(nul, fd);
+            unsetenv("LD_PRELOAD");
+            execl(self, TG_NETWORK_MOD, "clock", "--auto", (char *)NULL);
+        }
+        _exit(0);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+}
+
 /* cfg: the settings the link came up with; asked: the configured ones then; want: the mode `up` named, if any.
  * A change of the configured mode restarts in that mode; otherwise only the running mode's settings count. */
 static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *cfg, const net_cfg_t *asked, const char *want) {
     sys_stop_on(&g_stop);
+    clock_on_connect();
     state_t me = *held;
     long long next = sys_ms() + TG_NETWORK_HOLD_POLL_MS;
     int restarting = 0;
@@ -889,14 +926,22 @@ static int signal_bars(int dbm) { return dbm >= -55 ? 4 : dbm >= -65 ? 3 : dbm >
  * publishes it; the holder also each poll, with measure set: only it asks the radio for the signal, never under
  * the state lock. Down: no file, so Home shows the idle reading and grey pills. */
 static void status_publish(int measure) {
-    char p[NET_PATH_MAX], text[TG_HOME_STATUS_MAX], old[TG_HOME_STATUS_MAX], devices[1024];
+    char p[NET_PATH_MAX], text[TG_HOME_STATUS_MAX], old[TG_HOME_STATUS_MAX], devices[1024], clock[TG_STATUS_TEXT];
     state_t s;
     int k = state_live(&s), n;
     sys_run_path(p, sizeof p, TG_HOME_STATUS);
-    if (k == ST_NONE) {
+    if (k == ST_NONE && !net_clock_line(clock, sizeof clock, 0)) {
         unlink(p);
         return;
     }
+    if (k == ST_NONE) {
+        /* no pid: the last clock sync stays the reading until the link comes up */
+        n = snprintf(text, sizeof text, "tone=grey\nvalue=Off\ndetail=%s\nshort=Off\nglyph=signal\npill=signal grey -\npill=person grey -\n", clock);
+        if (n > 0 && (size_t)n < sizeof text && !(sys_read(p, old, sizeof old) == n && !strcmp(old, text))) tg_status_store(p, text);
+        return;
+    }
+    char tail[48] = "";
+    if (net_clock_line(clock, sizeof clock, 1)) snprintf(tail, sizeof tail, "  ·  %.32s", clock);
     if (!*s.mode) {     /* a restart's reservation names no mode yet */
         net_cfg_t cfg;
         net_config(&cfg);
@@ -918,9 +963,9 @@ static void status_publish(int measure) {
         /* the README prints the default password: say so on the card while it is in use */
         const char *tag = !strcmp(cfg.psk, net_default_psk()) ? "public pw" : "AP";
         n = snprintf(text, sizeof text,
-                     "pid=%ld\nstart=%llu\ntone=%s\nvalue=%s\ndetail=%s%s  ·  %d device%s\nshort=Hotspot\ntag=%s\n"
+                     "pid=%ld\nstart=%llu\ntone=%s\nvalue=%s\ndetail=%s%s  ·  %d device%s%s\nshort=Hotspot\ntag=%s\n"
                      "glyph=router\npill=router %s -\npill=person %s %d\n%s",
-                     s.pid, s.start, tone, s.ssid, addr, warn, nd, nd == 1 ? "" : "s", tag, tone, nd ? "green" : "grey", nd,
+                     s.pid, s.start, tone, s.ssid, addr, warn, nd, nd == 1 ? "" : "s", tail, tag, tone, nd ? "green" : "grey", nd,
                      devices);
     } else if (k == ST_UP) {
         int rssi = 0, have = measure && is_wifi(&s) && join_rssi(s.ifname, &rssi);
@@ -930,9 +975,9 @@ static void status_publish(int measure) {
         char dbm[24] = "";
         if (have) snprintf(dbm, sizeof dbm, "  ·  %d dBm", rssi);
         n = snprintf(text, sizeof text,
-                     "pid=%ld\nstart=%llu\ntone=%s\nvalue=%s\ndetail=%s%s%s\nshort=Joined\ntag=JOIN\nglyph=signal\nlevel=%d\n"
+                     "pid=%ld\nstart=%llu\ntone=%s\nvalue=%s\ndetail=%s%s%s%s\nshort=Joined\ntag=JOIN\nglyph=signal\nlevel=%d\n"
                      "pill=signal %s - %d\npill=person grey -\n",
-                     s.pid, s.start, tone, s.ssid, addr, warn, dbm, bars, tone, bars);
+                     s.pid, s.start, tone, s.ssid, addr, warn, dbm, tail, bars, tone, bars);
     } else {
         int starting = k == ST_STARTING;
         n = snprintf(text, sizeof text,
@@ -945,6 +990,8 @@ static void status_publish(int measure) {
     if (sys_read(p, old, sizeof old) == n && !strcmp(old, text)) return;
     tg_status_store(p, text);
 }
+
+void net_status_refresh(void) { status_publish(0); }
 
 static void status_failed(const char *value, const char *why, int exclusive) {
     sys_test_pause("home.fail");
@@ -1040,6 +1087,10 @@ int net_cli(int argc, char **argv) {
     state_t want;
     if (!strcmp(cmd, "down") && argc == 3 && parse_holder(argv[2], &want) == 0) return cmd_down(&want);
     if (!strcmp(cmd, "toggle") && argc == 2) return cmd_toggle();
+    if (!strcmp(cmd, "clock")) {
+        log_open();
+        return net_clock(argc, argv);
+    }
     if (!strcmp(cmd, "status") && argc == 2) return cmd_status(0);
     if (!strcmp(cmd, "status") && argc == 3 && !strcmp(argv[2], "--json")) return cmd_status(1);
     if (!strcmp(cmd, "signal")) {
@@ -1052,6 +1103,6 @@ int net_cli(int argc, char **argv) {
         }
         if (ok) return cmd_signal(peer);
     }
-    fprintf(stderr, "usage: network up [hotspot|join] | down [--holder=PID:START] | status [--json] | signal [--json] [--peer <ip>] | toggle\n");
+    fprintf(stderr, "usage: network up [hotspot|join] | down [--holder=PID:START] | status [--json] | signal [--json] [--peer <ip>] | toggle | clock [--auto] [--id=ID]\n");
     return EXIT_USAGE;
 }

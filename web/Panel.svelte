@@ -67,7 +67,7 @@
     finally { busy = false; }
   }
   /** A text field: saved when it is left with text that passes the check, else kept with the reason. */
-  function typing(f: "ssid" | "psk" | "ap_ssid" | "ap_psk" | "country" | "control_pin", v: string, left: boolean) {
+  function typing(f: "ssid" | "psk" | "ap_ssid" | "ap_psk" | "country" | "control_pin" | "ntp_server", v: string, left: boolean) {
     typed[f] = v;
     if (!left) return;
     if (invalid(f, v)) refused[f] = true;
@@ -175,6 +175,19 @@
         </select>
       </label>
     {/if}
+  </div>
+
+  <div class="grid">
+    <label class="small field"><span>Sync clock on connect</span>
+      <input id="network-clock-sync" type="checkbox" checked={n.clock_sync} disabled={locked} onchange={(e) => save("clock_sync", e.currentTarget.checked)} />
+      <span class="muted">Each time the link comes up, the goggles set their clock once from the NTP server; not while Analog FPV is on. Sync clock on the goggles' Network page does it at once.</span>
+    </label>
+    <label class="small field">NTP server
+      <input id="network-ntp-server" type="text" value={shown("ntp_server")} disabled={locked} autocomplete="off" spellcheck="false"
+        aria-invalid={!!errorOf("ntp_server")} oninput={(e) => typing("ntp_server", e.currentTarget.value, false)} onchange={(e) => typing("ntp_server", e.currentTarget.value, true)} />
+      {#if errorOf("ntp_server")}<span class="err">Not saved: {errorOf("ntp_server")}.</span>
+      {:else}<span class="muted">Host name or IPv4 address. Plain NTP: anyone on the network path can fake the time.</span>{/if}
+    </label>
   </div>
 
   <p class="small muted">
