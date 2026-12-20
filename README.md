@@ -476,6 +476,15 @@ run directory); a second press says so and does nothing.
   sync under it ("Clock synced 2026-12-20 10:57 GMT-6", or "Clock not set: " and why); while it is up the line
   ends with "clock 12-20 10:57" or "clock not set". `network clock` exits 0 when synced, 1 when not, 2 on bad
   usage, and prints the `clock` file.
+- **Checked on hardware** (one Goggles 3, firmware 01.00.1600, 2026-12-20, an SNTP responder on a computer
+  over the USB network): with the clock an hour behind, Sync clock from `tg clock ntp` and from the console
+  left it 3 to 13 ms off the computer's; Sync clock on connect synced once, 4 s after the hotspot came up,
+  and with Analog on it logged the skip and did nothing; with Analog on a press refused at once, and after
+  leaving analog it worked again. A wrong origin, stratum 0, a time in 2099 and no answer were each refused
+  as above. SIGKILL of the sync, of its `duss_shell` or of both, during `config` and during `msg_send`: DJI's
+  `/data/dji` unchanged (listing, times), no mount left in any process; a sync killed while its `duss_shell`
+  ran on left that `duss_shell`'s lock file in `/tmp`. **Not checked**: an NTP server on the internet (the
+  goggles had no route), the web panel's two fields, power loss during a sync, other firmwares.
 
 ### Asking for a link from another mod
 
