@@ -207,7 +207,7 @@ since renewed is stopped and started again for the current one.
 | Request on port 80 | Answer |
 |---|---|
 | `Host` is `captive.apple.com` (or the agent is `CaptiveNetworkSupport`) and that client called `/release` | `200` with Apple's `Success` page |
-| any other `Host` that is not the link's address or mDNS name | `302` to `http://<address>/` (which opens the GUI) — never `204`, so a phone keeps mobile data |
+| any other `Host` that is not the link's address or mDNS name | `302` to `http://<address>/` (which opens the GUI), never `204`, so a phone keeps mobile data |
 | `GET /` | `302` to `http://<address>/gui`: the root always opens the GUI, so a phone's captive portal lands on it |
 | `GET /api/services` | `{"name":"tinkerglass","id":"<4 hex>","hostname":"tinkerglass-<id>.local","address":…,"mode":"ap"&#124;"join","services":[{"id":…,"title":…,"port":…,"path":…}]}`, including the built-in `control` entry |
 | `OPTIONS /api/services` | `200` CORS preflight (`Access-Control-Allow-Methods: GET, OPTIONS`, `Access-Control-Allow-Headers: *`, `Access-Control-Max-Age: 600`) |
