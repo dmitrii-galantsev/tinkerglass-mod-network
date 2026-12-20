@@ -471,7 +471,8 @@ run directory); a second press says so and does nothing.
   service, which carries the call, is stopped" when the agent is in fact stopped; on connect it is skipped and
   logged. Leaving analog brings the agent back within a second.
 - **What it says**: `clock` in the run directory (`id`, `ok`, `epoch`, `offset_minutes`, `server`, `auto`,
-  `error`), a line in `network.log`, and the status: while the link is down the reading is Off with the last
+  `error`; the latest sync), with `--id=<id>` also `clock-<id>`, which no later sync overwrites (the caller
+  removes it; the oldest go beyond `network.clock_keyed`, 8), a line in `network.log`, and the status: while the link is down the reading is Off with the last
   sync under it ("Clock synced 2026-12-20 10:57 GMT-6", or "Clock not set: " and why); while it is up the line
   ends with "clock 12-20 10:57" or "clock not set". `network clock` exits 0 when synced, 1 when not, 2 on bad
   usage, and prints the `clock` file.

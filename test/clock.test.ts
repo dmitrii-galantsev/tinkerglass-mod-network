@@ -277,14 +277,31 @@ test("one sync at a time; a stop while duss_shell runs ends it and says the cloc
   const second = await f.run();
   assert.equal(second.code, 1);
   assert.match(second.err, /a clock sync is already running/);
+  const killed = Date.now();
   first.kill("SIGTERM");
   const [code] = await exited;
   server.close();
   assert.equal(code, 1);
+  assert.ok(Date.now() - killed < 1000, `ended ${Date.now() - killed} ms after SIGTERM; tgd sends SIGKILL after 3 s`);
   assert.match(out, /\nerror=duss_shell msg_send failed \(interrupted\); the clock may have been set\n/);
   assert.deepEqual(readdirSync(f.dji), []);
   assert.deepEqual(readdirSync(f.tmp), []);
   assert.deepEqual(leftovers(f.root), []);
+});
+
+test("a run with --id keeps its own answer that later runs do not overwrite, at most clock_keyed of them; a bad id is usage", async () => {
+  const f = fixture("ntp_server=127.0.0.1\n", { TG_NET_CLOCK_AGENT: "stopped" });
+  assert.equal((await f.run(["--id=a1"])).code, 1);
+  const first = f.read("clock-a1");
+  assert.match(first, /^id=a1\nok=0\n/);
+  await f.run([]);
+  assert.match(f.read("clock"), /^id=\n/);
+  assert.equal(f.read("clock-a1"), first, "a later run without an id leaves a1's answer");
+  for (let i = 2; i <= contract.network.clock_keyed + 2; i++) await f.run([`--id=a${i}`]);
+  const keyed = readdirSync(join(f.root, "run")).filter((n) => n.startsWith("clock-"));
+  assert.equal(keyed.length, contract.network.clock_keyed);
+  assert.ok(keyed.includes(`clock-a${contract.network.clock_keyed + 2}`));
+  for (const bad of ["--id=../x", "--id=", "--id=a b"]) assert.equal((await f.run([bad])).code, 2, bad);
 });
 
 test("while the link is down the last sync is the reading; status only reads", () => {

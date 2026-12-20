@@ -4,8 +4,10 @@
  * namespace of this process with a tmpfs over that directory, so DJI's directory is never written and a kill leaves
  * nothing to restore. */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netdb.h>
 #include <poll.h>
 #include <sched.h>
@@ -381,6 +383,45 @@ static int sync_clock(const char *host, long long *sent, long long *offset, char
     return verify(now_ms, at_ms, *offset, err, en);
 }
 
+/* A caller that passed --id reads its own answer from clock-<id>, which a later sync cannot overwrite (`clock` is
+ * the latest, for the status); the caller removes it. At most clock_keyed of them stay: the oldest go first. */
+static void publish_keyed(const char *id, const char *text, size_t n) {
+    char dir[NET_PATH_MAX], path[NET_PATH_MAX + 64];
+    sys_run_path(dir, sizeof dir, "");
+    for (;;) {
+        DIR *d = opendir(dir);
+        if (!d) return;
+        int count = 0;
+        char oldest[NAME_MAX + 1] = "";
+        struct timespec at = { 0, 0 };
+        for (struct dirent *e; (e = readdir(d));) {
+            struct stat st;
+            if (strncmp(e->d_name, TG_NETWORK_CLOCK_FILE "-", sizeof TG_NETWORK_CLOCK_FILE) || strstr(e->d_name, ".tmp") ||
+                fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0)
+                continue;
+            count++;
+            int older = st.st_mtim.tv_sec < at.tv_sec || (st.st_mtim.tv_sec == at.tv_sec && st.st_mtim.tv_nsec < at.tv_nsec);
+            if (!*oldest || older) {
+                snprintf(oldest, sizeof oldest, "%s", e->d_name);
+                at = st.st_mtim;
+            }
+        }
+        if (count < TG_NETWORK_CLOCK_KEYED) {
+            closedir(d);
+            break;
+        }
+        unlinkat(dirfd(d), oldest, 0);
+        closedir(d);
+    }
+    snprintf(path, sizeof path, "%s" TG_NETWORK_CLOCK_FILE "-%s", dir, id);
+    sys_publish(path, 0644, text, n, 0);
+}
+
+static int id_ok(const char *s) {
+    size_t n = strlen(s);
+    return n > 0 && n < 48 && strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == n;
+}
+
 /* 0 synced, 1 failed, 2 usage. --auto: the holder's run once the link has an address; it only acts while the
  * clock_sync setting is on and the 2.4 GHz agent runs, and never beside another sync. */
 int net_clock(int argc, char **argv) {
@@ -388,7 +429,7 @@ int net_clock(int argc, char **argv) {
     int autorun = 0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--auto") && !autorun) autorun = 1;
-        else if (!strncmp(argv[i], "--id=", 5) && !*id && strlen(argv[i] + 5) < sizeof id) snprintf(id, sizeof id, "%s", argv[i] + 5);
+        else if (!strncmp(argv[i], "--id=", 5) && !*id && id_ok(argv[i] + 5)) snprintf(id, sizeof id, "%s", argv[i] + 5);
         else {
             fprintf(stderr, "usage: network clock [--auto] [--id=ID]\n");
             return 2;
@@ -424,6 +465,7 @@ int net_clock(int argc, char **argv) {
                      ok ? sent : 0, offset, host, autorun, err);
     sys_run_path(path, sizeof path, TG_NETWORK_CLOCK_FILE);
     if (n > 0 && (size_t)n < sizeof text) sys_publish(path, 0644, text, (size_t)n, 0);
+    if (n > 0 && (size_t)n < sizeof text && *id) publish_keyed(id, text, (size_t)n);
     if (ok) net_log("clock: synced to %s from %s", shown, host);
     else net_log("clock: cannot sync from %s: %s", host, err);
     net_status_refresh();

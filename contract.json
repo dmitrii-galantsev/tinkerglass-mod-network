@@ -34,8 +34,9 @@
     "log_max_bytes": 65536,
     "weak_dbm": -70,
     "band_reset_mark": "band-24",
-    "$clock_file": "the last clock sync in the run dir (README, Clock): key=value, written whole; clock_lock keeps it to one sync at a time",
+    "$clock_file": "the last clock sync in the run dir (README, Clock): key=value, written whole; a run with --id=<id> also writes <clock_file>-<id> for its caller, at most clock_keyed of them kept; clock_lock keeps it to one sync at a time",
     "clock_file": "clock",
+    "clock_keyed": 8,
     "clock_lock": "clock.lock",
     "clock_server_key": "ntp_server",
     "clock_sync_key": "clock_sync"

@@ -35,6 +35,7 @@
 #define TG_NETWORK_WEAK_DBM -70
 #define TG_NETWORK_BAND_RESET_MARK "band-24"
 #define TG_NETWORK_CLOCK_FILE "clock"
+#define TG_NETWORK_CLOCK_KEYED 8
 #define TG_NETWORK_CLOCK_LOCK "clock.lock"
 #define TG_NETWORK_CLOCK_SERVER_KEY "ntp_server"
 #define TG_NETWORK_CLOCK_SYNC_KEY "clock_sync"
