@@ -100,6 +100,8 @@ case "$TG_TEST_MODE" in
   hang) sleep 30; code=00;;
   *) code=00;;
 esac
+# on the goggles duss_shell prints about 2.7 KB of DUSS library lines before its answer
+i=0; while [ $i -lt 40 ]; do echo "2026-12-20 10:56:05.933  3666  3666 DUSS44 :dlsym duss_hal_attach_dji_venc error: undefined symbol"; i=$((i+1)); done
 printf 'resp_msg: peer_host 0x1c01, resp_len 1, resp_data:\\n%s \\nfailed count: 0/1 v3_flag:0 \\n' "$code"
 `;
 

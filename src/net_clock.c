@@ -289,7 +289,10 @@ static int pause_ms(long long ms) {
  * the time msg_send takes to reach dji_sys. *sent is the second that was sent. */
 static int send_date(long long now_ms, long long at_ms, long long offset, long long *sent, char *err, size_t en) {
     const char *shell = seam("TG_NET_CLOCK_SHELL", TG_DUSS_SHELL);
-    char out[2048], data[32] = "data=0x";
+    /* the answer comes last, after the DUSS library's start-up lines (a ping printed 2749 bytes on 01.00.1600):
+     * the capture keeps the start only */
+    static char out[32768];
+    char data[32] = "data=0x";
     uint8_t pl[9];
     const char *config[] = { shell, "config", TG_DUSS_CONFIG_ID, TG_DUSS_CONFIG_MID, TG_DUSS_ROUTE_HOST, TG_DUSS_SELF_SERVICE,
                              TG_DUSS_SELF_ROLE, NULL };
