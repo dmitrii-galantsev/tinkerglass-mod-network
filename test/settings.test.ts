@@ -73,7 +73,8 @@ test("the join band does not restrict the hotspot and leaving country empty is v
 test("stored values read as the program reads them", () => {
   assert.deepEqual(fromConfig({}), DEFAULTS);
   assert.deepEqual(fromConfig({ mode: "join", ssid: "home", psk: "", channel: "20", channel_5g: "44", band: "5low", country: "JP" }),
-    { mode: "join", ssid: "home", psk: "", ap_ssid: DEFAULTS.ap_ssid, ap_psk: DEFAULTS.ap_psk, hotspot_5g: false, channel: 13, channel_5g: "44", band: "5low", country: "JP" });
+    { mode: "join", ssid: "home", psk: "", ap_ssid: DEFAULTS.ap_ssid, ap_psk: DEFAULTS.ap_psk, hotspot_5g: false, channel: 13, channel_5g: "44", band: "5low", country: "JP", portal: false, control_pin: DEFAULTS.control_pin,
+      clock_sync: false, ntp_server: DEFAULTS.ntp_server });
   assert.equal(fromConfig({ mode: "mesh" }).mode, "hotspot");
   assert.equal(fromConfig({ mode: "ap" }).mode, "hotspot", "ap was the stored name of the hotspot");
   assert.equal(fromConfig({ mode: "off" }).mode, "hotspot", "off was a mode until 0.3.0");
@@ -91,8 +92,38 @@ test("stored values read as the program reads them", () => {
   assert.deepEqual(problems({ ...DEFAULTS, mode: "join", ssid: "" }), { ssid: "is needed to join a network" });
 });
 
+test("the welcome page setting is on or off and reads as the program reads it", () => {
+  assert.equal(DEFAULTS.portal, false);
+  for (const ok of ["0", "1", "false", "true", "off", "on"]) assert.equal(invalid("portal", ok), null, ok);
+  assert.match(invalid("portal", "maybe")!, /must be on or off/);
+  assert.equal(fromConfig({}).portal, false);
+  for (const v of ["0", "false", "off"]) assert.equal(fromConfig({ portal: v }).portal, false, v);
+  for (const v of ["1", "true", "on"]) assert.equal(fromConfig({ portal: v }).portal, true, v);
+  assert.deepEqual(toConfig({ portal: false }), { portal: "0" });
+});
+
+test("Sync clock on connect is off by default; the NTP server is a name or address, never empty or with spaces", () => {
+  assert.deepEqual([DEFAULTS.clock_sync, DEFAULTS.ntp_server], [false, "pool.ntp.org"]);
+  for (const v of ["1", "true", "on"]) assert.equal(fromConfig({ clock_sync: v }).clock_sync, true, v);
+  for (const v of ["0", "off", "yes", ""]) assert.equal(fromConfig({ clock_sync: v }).clock_sync, false, v);
+  assert.match(invalid("clock_sync", "maybe")!, /must be on or off/);
+  for (const ok of ["pool.ntp.org", "192.168.60.1", "time-a.example"]) assert.equal(invalid("ntp_server", ok), null, ok);
+  for (const bad of ["", "a b", "x".repeat(128), "tab\there"]) assert.match(invalid("ntp_server", bad)!, /1 to 127 characters without spaces/, JSON.stringify(bad));
+  assert.deepEqual(toConfig({ clock_sync: true, ntp_server: "192.168.60.1" }), { clock_sync: "1", ntp_server: "192.168.60.1" });
+});
+
 test("the password state", () => {
   assert.equal(pskState(DEFAULTS.ap_psk), "default");
   assert.equal(pskState(""), "open");
   assert.equal(pskState("correct horse"), "set");
+});
+
+test("the control PIN is four digits, default 0000; bad stored values read as the default", () => {
+  assert.equal(DEFAULTS.control_pin, "0000");
+  for (const ok of ["0000", "0042", "9999"]) assert.equal(invalid("control_pin", ok), null, ok);
+  for (const bad of ["", "42", "12345", "12a4", " 000", "0000 ", "١٢٣٤"]) assert.match(invalid("control_pin", bad)!, /must be 4 digits/, bad);
+  assert.equal(fromConfig({}).control_pin, "0000");
+  assert.equal(fromConfig({ control_pin: "1357" }).control_pin, "1357");
+  assert.equal(fromConfig({ control_pin: "12" }).control_pin, "0000");
+  assert.deepEqual(toConfig({ control_pin: "0042" }), { control_pin: "0042" });
 });
