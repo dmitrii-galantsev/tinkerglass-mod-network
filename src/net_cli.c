@@ -991,6 +991,23 @@ static int peer_ok(const char *p) {
     return n > 0 && n < 16 && strspn(p, "0123456789.") == n;
 }
 
+/* the clock jumps: only when asked, never on connecting */
+static int cmd_ntp(void) {
+    state_t s;
+    char err[300];
+    log_open();
+    if (state_live(&s) != ST_UP || strcmp(s.mode, "join")) {
+        say("clock not set: join a network first (Mode: join, then the Network switch)");
+        return EXIT_FAIL;
+    }
+    if (net_ntp(s.ifname, err, sizeof err)) {
+        say("clock not set: %s", err);
+        return EXIT_FAIL;
+    }
+    say("clock set from the internet");
+    return 0;
+}
+
 static int cmd_toggle(void) {
     state_t s;
     return state_live(&s) != ST_NONE ? cmd_down(NULL) : cmd_up(NULL, 0, -1);
@@ -1009,6 +1026,7 @@ int net_cli(int argc, char **argv) {
     state_t want;
     if (!strcmp(cmd, "down") && argc == 3 && parse_holder(argv[2], &want) == 0) return cmd_down(&want);
     if (!strcmp(cmd, "toggle") && argc == 2) return cmd_toggle();
+    if (!strcmp(cmd, "ntp") && argc == 2) return cmd_ntp();
     if (!strcmp(cmd, "status") && argc == 2) return cmd_status(0);
     if (!strcmp(cmd, "status") && argc == 3 && !strcmp(argv[2], "--json")) return cmd_status(1);
     if (!strcmp(cmd, "signal")) {
@@ -1021,6 +1039,6 @@ int net_cli(int argc, char **argv) {
         }
         if (ok) return cmd_signal(peer);
     }
-    fprintf(stderr, "usage: network up [hotspot|join] | down [--holder=PID:START] | status [--json] | signal [--json] [--peer <ip>] | toggle\n");
+    fprintf(stderr, "usage: network up [hotspot|join] | down [--holder=PID:START] | status [--json] | signal [--json] [--peer <ip>] | toggle | ntp\n");
     return EXIT_USAGE;
 }

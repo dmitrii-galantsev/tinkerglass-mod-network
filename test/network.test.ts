@@ -453,6 +453,9 @@ test("the lease: the script records it, the holder renews the same address at ha
   driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600" }, "dhcp", "bound");
   const [ifname, ip, secs] = file(e, "dhcp.lease").trim().split(" ");
   assert.deepEqual([ifname, ip, secs], ["wlan0", "192.168.1.50", "3600"]);
+  assert.match(file(e, "dhcp.lease"), / -\n$/, "no router");
+  driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600", router: "192.168.1.1 192.168.1.2" }, "dhcp", "bound");
+  assert.match(file(e, "dhcp.lease"), / 192\.168\.1\.1\n$/, "the first router, for network ntp");
   // not yet half way: nothing runs
   assert.deepEqual(drive(e, "keep"), ["rc=1"]);
   assert.equal(commands(e).filter((l) => l.includes("udhcpc")).length, 0);
