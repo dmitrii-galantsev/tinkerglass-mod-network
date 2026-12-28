@@ -42,7 +42,7 @@ the default.
 | `channel_5g` | `36` | 5 GHz hotspot channel: `36`, `40`, `44`, `48` |
 | `band` | `24` | join scanning and association only: `both`, `5low`, `5`, `24` (below) |
 | `country` | `US` | 5 GHz hotspot country; a saved ISO country code wins, empty uses the default |
-| `hostname` | `auto` | the mDNS name, `<hostname>.local` ([mDNS](#mdns)): `auto` (also a missing or malformed value) is `tinkerglass-<id>`, the last four hex digits of the Wi-Fi MAC; otherwise 1 to 63 letters, digits or hyphens, none at either end; empty announces nothing. Applies live, to the mDNS switch only. `tg network` does not take `--hostname`: set it with `tg config network hostname=<name>` or in the web panel |
+| `hostname` | `auto` | the mDNS name, `<hostname>.local` ([mDNS](#mdns)): `auto` (also a missing or malformed value) is `tinkerglass-<id>`, a saved id or else the last four hex digits of the Wi-Fi MAC; otherwise 1 to 63 letters, digits or hyphens, none at either end; empty announces nothing. Applies live, to the mDNS switch only. `tg network` does not take `--hostname`: set it with `tg config network hostname=<name>` or in the web panel |
 
 They apply at once: while a link is up, its holder sees a change of the mode or of the settings that
 mode uses, takes the link down and runs `up` again; a link that is down
@@ -323,11 +323,12 @@ the USB network (`rndis0`, 192.168.60.2). It is off after a boot, like the Netwo
   `interface=<name>\t<address>` line per interface it answers on. The log is `mdns.log` in the same folder.
   Up and down, and the stop on SIGTERM, take the process down without leaving the state behind; a state file
   naming a process that is not a `network_mdns` (a reused pid) is not trusted.
-- **What it does not do.** No probing or conflict resolution: a second device with the same name is not noticed.
-  No known-answer suppression (a reply a peer already has is only redundant), no queries of its own, no DNS-SD
-  subtypes. Only a sender on the interface's own subnet is answered, a multicast reply leaves out the records that
-  went out on that interface less than a second ago, and unicast ones are limited to 20 a second. A resolver that
-  does not use port 5353 (`dig -p 5353 @224.0.0.251`) gets a unicast reply with a TTL of 10 s.
+- **What it does not do.** No probing or conflict resolution: a second device with the same name is not noticed. No
+  known-answer suppression (a reply a peer already has is only redundant), no queries of its own, no DNS-SD subtypes.
+  No random delay of 20 to 120 ms before a browse reply (RFC 6762 6), so the replies of several goggles on one network
+  can collide. Only a sender on the interface's own subnet is answered, a multicast reply leaves out the records that
+  went out on that interface less than a second ago, and unicast ones are limited to 20 a second. A resolver that does
+  not use port 5353 (`dig -p 5353 @224.0.0.251`) gets a unicast reply with a TTL of 10 s.
 - **On the goggles** (Goggles 3, SELinux permissive) it was checked over `rndis0`: resolving, browsing, the goodbye
   and `up`/`down`. The PC needs an address in 192.168.60.0/24, which the goggles do not hand out. Not checked: Wi-Fi
   clients and SELinux enforcing. Without netlink the scan alone finds changes, up to a second late (the log says so).
