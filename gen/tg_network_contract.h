@@ -104,6 +104,8 @@
 #define TG_WIFI_INSMOD "/system/bin/insmod"
 #define TG_WIFI_IP "/system/bin/ip"
 #define TG_WIFI_IW "/system/bin/iw"
+#define TG_WIFI_GETPROP "/system/bin/getprop"
+#define TG_WIFI_GFSK_SERVICE "init.svc.dji_gfsk_agent"
 #define TG_WIFI_HOSTAPD "/system/bin/hostapd"
 #define TG_WIFI_HOSTAPD_CLI "/system/bin/hostapd_cli"
 #define TG_WIFI_WPA_SUPPLICANT "/system/bin/wpa_supplicant"
