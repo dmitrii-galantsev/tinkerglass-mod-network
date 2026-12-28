@@ -112,6 +112,19 @@ int main(void) {
     label(&q, "a");
     question(&q, "tinkerglass", "local", 1, 1);
     CHECK(answer(&q, 0, out, sizeof out, &uni) == 0);
+    header(&q, 0, 0, 1);
+    label(&q, "tinkerglass.local");
+    p8(&q, 0);
+    p16(&q, 1);
+    p16(&q, 1);
+    CHECK(answer(&q, 0, out, sizeof out, &uni) == 0);
+    header(&q, 0, 0, 1);
+    label(&q, "tinkerglass");
+    label(&q, "lo\0cal");
+    p8(&q, 0);
+    p16(&q, 1);
+    p16(&q, 1);
+    CHECK(answer(&q, 0, out, sizeof out, &uni) == 0);
     q = query("tinkerglass", 1, 1);
     CHECK(mdns_answer(q.b, q.n, "", ADDR, 0, out, sizeof out, &uni) == 0);
 

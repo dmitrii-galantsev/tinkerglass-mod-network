@@ -49,7 +49,8 @@ static int read_name(const uint8_t *p, size_t len, size_t off, char *out, size_t
         }
         if (pos + 1 + c > len || o + c + 2 > cap) return -1;
         if (o) out[o++] = '.';
-        for (unsigned i = 0; i < c; i++) out[o++] = lower((char)p[pos + 1 + i]);
+        /* '.' and NUL inside a label must not flatten to a name that is ours */
+        for (unsigned i = 0; i < c; i++) out[o++] = p[pos + 1 + i] == '.' || !p[pos + 1 + i] ? '?' : lower((char)p[pos + 1 + i]);
         pos += 1 + c;
     }
 }

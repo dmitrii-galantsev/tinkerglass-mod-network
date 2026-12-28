@@ -150,7 +150,7 @@ static int cmd_up(void) {
             dup2(null, 2);
             if (null > 2) close(null);
         }
-        _exit(mdns_daemon(p[1], 0));
+        _exit(mdns_daemon(p[1], 0, -1));
     }
     close(p[1]);
     char b[200] = "";
@@ -170,6 +170,23 @@ static int cmd_up(void) {
     close(lock);
     fprintf(stderr, PROGRAM ": %s\n", b);
     return EXIT_FAIL;
+}
+
+/* the foreground responder takes the same ownership as up: the lock is held until its state file is published */
+static int cmd_run(void) {
+    run_dir();
+    int lock = lock_take();
+    if (lock < 0) {
+        fprintf(stderr, PROGRAM ": cannot lock the state: %s\n", strerror(errno));
+        return EXIT_FAIL;
+    }
+    long pid = running();
+    if (pid) {
+        close(lock);
+        fprintf(stderr, PROGRAM ": already running (pid %ld)\n", pid);
+        return EXIT_FAIL;
+    }
+    return mdns_daemon(-1, 1, lock);
 }
 
 static int cmd_down(void) {
@@ -211,7 +228,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(cmd, "down")) return cmd_down();
     if (argc == 2 && !strcmp(cmd, "toggle")) return running() ? cmd_down() : cmd_up();
     if (argc == 2 && !strcmp(cmd, "status")) return cmd_status();
-    if (argc == 2 && !strcmp(cmd, "run")) return mdns_daemon(-1, 1);
+    if (argc == 2 && !strcmp(cmd, "run")) return cmd_run();
     fprintf(stderr, "usage: " PROGRAM " up | down | toggle | status | run\n");
     return EXIT_USAGE;
 }

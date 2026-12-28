@@ -42,7 +42,7 @@ the default.
 | `channel_5g` | `36` | 5 GHz hotspot channel: `36`, `40`, `44`, `48` |
 | `band` | `24` | join scanning and association only: `both`, `5low`, `5`, `24` (below) |
 | `country` | `US` | 5 GHz hotspot country; a saved ISO country code wins, empty uses the default |
-| `hostname` | `tinkerglass` | the mDNS name, `<hostname>.local` ([mDNS](#mdns)): 1 to 63 letters, digits or hyphens, none at either end; empty announces nothing; a malformed stored value reads as the default. Applies live, to the mDNS switch only |
+| `hostname` | `tinkerglass` | the mDNS name, `<hostname>.local` ([mDNS](#mdns)): 1 to 63 letters, digits or hyphens, none at either end; empty announces nothing; a malformed stored value reads as the default. Applies live, to the mDNS switch only. `tg network` does not take `--hostname`: set it with `tg config network hostname=<name>` or in the web panel |
 
 They apply at once: while a link is up, its holder sees a change of the mode or of the settings that
 mode uses, takes the link down and runs `up` again; a link that is down

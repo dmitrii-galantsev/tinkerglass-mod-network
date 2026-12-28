@@ -42,6 +42,7 @@ typedef struct {
     uint32_t addr, mask;        /* network byte order */
     int joined;                 /* member of the group on this interface */
     int join_failed;            /* the failure to join is logged once */
+    int send_failed;            /* so is the failure to announce, until one goes out */
     int sent;                   /* announcements sent for the current name and address */
     long long next;             /* when the next one is due, 0 for none */
     long long replied;          /* when the last multicast reply went out */
@@ -233,10 +234,11 @@ static int scan(iface_t *out, int max) {
 }
 
 static int send_group(const iface_t *f, const uint8_t *p, size_t n) {
-    struct in_addr src = { .s_addr = f->addr };
+    /* by index: a withdrawn address is no longer local, and a failed selection must not send on the last interface */
+    struct ip_mreqn sel = { .imr_ifindex = (int)f->idx };
     struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons((uint16_t)test_port()) };
     inet_pton(AF_INET, TG_MDNS_GROUP, &to.sin_addr);
-    setsockopt(g_sock, IPPROTO_IP, IP_MULTICAST_IF, &src, sizeof src);
+    if (setsockopt(g_sock, IPPROTO_IP, IP_MULTICAST_IF, &sel, sizeof sel) < 0) return -1;
     return sendto(g_sock, p, n, 0, (struct sockaddr *)&to, sizeof to) == (ssize_t)n ? 0 : -1;
 }
 
@@ -266,7 +268,13 @@ static void goodbye(const iface_t *f, const char *host) {
 static void announce(iface_t *f, long long now) {
     uint8_t b[PACKET_MAX];
     size_t n = mdns_announce(g_host, f->addr, TG_MDNS_TTL, b, sizeof b);
-    if (n && send_group(f, b, n) < 0 && !f->sent) say("%s: cannot announce %s.%s: %s", f->name, g_host, TG_MDNS_DOMAIN, strerror(errno));
+    if (n && send_group(f, b, n) < 0) {
+        if (!f->send_failed) say("%s: cannot announce %s.%s: %s", f->name, g_host, TG_MDNS_DOMAIN, strerror(errno));
+        f->send_failed = 1;
+        f->next = now + TG_MDNS_ANNOUNCE_MS;
+        return;
+    }
+    f->send_failed = 0;
     f->sent++;
     f->next = f->sent < TG_MDNS_ANNOUNCE_COUNT ? now + TG_MDNS_ANNOUNCE_MS : 0;
 }
@@ -302,6 +310,7 @@ static void apply_host(const char *host, long long now) {
     for (int i = 0; i < g_n; i++) {
         if (g_host[0]) goodbye(&g_if[i], g_host);
         g_if[i].sent = 0;
+        g_if[i].send_failed = 0;
     }
     snprintf(g_host, sizeof g_host, "%s", host);
     for (int i = 0; i < g_n; i++) g_if[i].next = g_host[0] ? now : 0;
@@ -402,7 +411,7 @@ static void ready(int fd, const char *err) {
     close(fd);
 }
 
-int mdns_daemon(int ready_fd, int foreground) {
+int mdns_daemon(int ready_fd, int foreground, int lock_fd) {
     g_foreground = foreground;
     char path[256], err[160], h[TG_MDNS_HOSTNAME_MAX + 2];
     mdns_run_path(path, sizeof path, TG_MDNS_LOG_FILE);
@@ -437,6 +446,7 @@ int mdns_daemon(int ready_fd, int foreground) {
     state_publish();
     say("up, port %d", test_port());
     ready(ready_fd, NULL);
+    if (lock_fd >= 0) close(lock_fd);
 
     long long tick = now + TG_MDNS_TICK_MS;
     int rescan = 0;

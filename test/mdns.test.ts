@@ -232,6 +232,19 @@ linuxC.test("a state file naming another process is not a responder: down leaves
   cli(e, "down");
 });
 
+linuxC.test("run is refused while a responder runs, and leaves its state alone", async () => {
+  const e = await fixture("hostname=once\n");
+  const up = cli(e, "up");
+  assert.equal(up.status, 0, up.err);
+  const before = stateText(e);
+  const run = spawnSync(PROGRAM, ["run"], { env: e.env, encoding: "utf8" });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /already running/);
+  assert.equal(stateText(e), before);
+  assert.ok(await ask(e, "once.local"));
+  cli(e, "down");
+});
+
 linuxC.test("up fails with the reason when the port is taken, and starts nothing", async () => {
   const e = await fixture("");
   const holder = createSocket("udp4");          // without SO_REUSEADDR: ours cannot share it
