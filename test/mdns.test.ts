@@ -255,7 +255,8 @@ linuxC.test("the group gets each record once a second, other records at once, an
     group.send(queryPacket(name, type));
     await sleep(50);
   }
-  assert.deepEqual(group.got.map((r) => r.types), [[1], [12, 33, 16]]);
+  const replies = group.got.filter((r) => r.answers === 1);     // the second announcement may come in between
+  assert.deepEqual(replies.map((r) => r.types), [[1], [12, 33, 16]]);
   cli(e, "down");
   await sleep(50);
   group.close();

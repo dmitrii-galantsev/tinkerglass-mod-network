@@ -301,7 +301,8 @@ the USB network (`rndis0`, 192.168.60.2). It is off after a boot, like the Netwo
 - **A name of their own.** `auto` makes the name `tinkerglass-<id>`; the id is the last four hex digits of the Wi-Fi
   MAC, the same on every interface. It is read from DJI's copy, `/data/misc/wifi/softmac.bin`, which is there before
   the Wi-Fi driver loads. (The goggles have no `ro.serialno`, and all of them report the same USB serial.) Without
-  that file the id is random, kept as `device_id` in the mod's data folder. A name you set replaces it.
+  that file the id is random, kept as `device_id` in the mod's data folder; an id kept there wins over the MAC. A name
+  you set replaces it.
 - **DNS-SD (RFC 6763).** Each goggles lists one instance, named like the host, of the service type
   `_tinkerglass._tcp`: `dns-sd -B _tinkerglass._tcp` (macOS), `avahi-browse -rt _tinkerglass._tcp` (Linux) or
   `dns-sd -L <name> _tinkerglass._tcp local` give every goggles' name and address, whatever they are called. The
