@@ -17,11 +17,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#ifdef __ANDROID__
-#include <sys/system_properties.h>
-#endif
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
@@ -48,7 +46,7 @@ typedef struct {
     int send_failed;            /* so is the failure to announce, until one goes out */
     int sent;                   /* announcements sent for the current name and address */
     long long next;             /* when the next one is due, 0 for none */
-    long long replied;          /* when the last multicast reply went out */
+    long long replied[MDNS_RECORDS];    /* when a reply to the group last had each record */
 } iface_t;
 
 static iface_t g_if[MAX_IFACES];
@@ -60,7 +58,7 @@ static FILE *g_log;
 static int g_foreground;
 static size_t g_logged;
 static char g_state[1024];
-static char g_id[TG_MDNS_ID_LEN + 1];
+static char g_id[5];
 static char g_default[TG_MDNS_HOSTNAME_MAX + 1];
 
 /* the host test (TG_MDNS_HOST_TEST): another port, and the loopback interface counts */
@@ -73,9 +71,11 @@ static int test_loopback(void) {
     const char *p = getenv("TG_MDNS_LOOPBACK");
     return p && *p;
 }
+static const char *mac_file(void) { return getenv("TG_MDNS_MAC_FILE"); }
 #else
 static int test_port(void) { return TG_MDNS_PORT; }
 static int test_loopback(void) { return 0; }
+static const char *mac_file(void) { return TG_MDNS_MAC_FILE; }
 #endif
 
 void mdns_run_path(char *out, size_t n, const char *name) {
@@ -137,77 +137,30 @@ static int cfg_value(const char *text, const char *key, char *out, size_t n) {
     return 0;
 }
 
-static int read_small(const char *path, char *b, size_t n) {
+static ssize_t read_bytes(const char *path, void *b, size_t n) {
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return -1;
-    ssize_t r = read(fd, b, n - 1);
+    ssize_t r = read(fd, b, n);
     close(fd);
-    if (r < 0) return -1;
-    b[r] = 0;
-    b[strcspn(b, " \t\r\n")] = 0;
-    return (int)r;
+    return r;
 }
 
-/* the serial number where the system tells it: the boot command line, then the property */
-static int read_serial(char *out, size_t n) {
-#ifdef TG_MDNS_HOST_TEST
-    const char *t = getenv("TG_MDNS_SERIAL");
-    if (t && *t) return snprintf(out, n, "%s", t), 0;
-#endif
-    char cmd[4096];
-    int fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
-    ssize_t r = fd >= 0 ? read(fd, cmd, sizeof cmd - 1) : -1;
-    if (fd >= 0) close(fd);
-    if (r > 0) {
-        cmd[r] = 0;
-        static const char key[] = "androidboot.serialno=";
-        for (const char *k = strstr(cmd, key); k; k = strstr(k + 1, key)) {
-            if (k != cmd && k[-1] != ' ') continue;
-            k += sizeof key - 1;
-            snprintf(out, n, "%.*s", (int)strcspn(k, " \t\r\n"), k);
-            if (*out && strcmp(out, "unknown")) return 0;
-        }
-    }
-#ifdef __ANDROID__
-    if (__system_property_get("ro.serialno", out) > 0 && strcmp(out, "unknown")) return 0;
-    if (__system_property_get("ro.boot.serialno", out) > 0 && strcmp(out, "unknown")) return 0;
-#endif
-    return -1;
-}
-
-/* Where the serial number cannot be read: a random id, made once and kept in the mod's data folder (kept for
- * this run only when that cannot be written). */
-static void stored_id(char *out, size_t n) {
-    char path[256], fresh[17] = "";
+/* The id that tells goggles apart: the end of the Wi-Fi MAC, from DJI's copy because wlan0 exists only once the
+ * driver is loaded. A saved id wins, so the name stays; without a MAC a random one is saved. */
+static void identify(void) {
+    char path[256], saved[6] = "";
+    unsigned char mac[6] = { 0 };
     const char *dir = getenv("TG_DATA_DIR");
     if (dir && *dir) snprintf(path, sizeof path, "%s/" TG_MDNS_ID_FILE, dir);
     else snprintf(path, sizeof path, "%s/" TG_NETWORK_MOD "/" TG_MDNS_ID_FILE, TG_PATH_DATA);
-    if (read_small(path, out, n) >= 16) return;
-    unsigned char rnd[8];
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    int got = fd >= 0 && read(fd, rnd, sizeof rnd) == (ssize_t)sizeof rnd;
-    if (fd >= 0) close(fd);
-    if (got) for (size_t i = 0; i < sizeof rnd; i++) snprintf(fresh + 2 * i, 3, "%02x", rnd[i]);
-    else snprintf(fresh, sizeof fresh, "%016llx", (unsigned long long)now_ms());
-    int f = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
-    if (f >= 0) {
-        int ok = write(f, fresh, 16) == 16;
-        close(f);
-        if (!ok) unlink(path);
-        else say("serial number unknown: random id kept in %s", path);
-    } else if (errno == EEXIST && read_small(path, out, n) >= 16) {
-        return;
+    ssize_t n = read_bytes(path, saved, sizeof saved - 1);
+    if (n >= 4 && strspn(saved, "0123456789abcdef") == 4 && (!saved[4] || saved[4] == '\n')) {
+        snprintf(g_id, sizeof g_id, "%.4s", saved);
     } else {
-        say("serial number unknown and %s not writable (%s): the default name lasts until the next start", path, strerror(errno));
+        int random = read_bytes(mac_file(), mac, sizeof mac) != (ssize_t)sizeof mac && getentropy(mac, sizeof mac) == 0;
+        snprintf(g_id, sizeof g_id, "%02x%02x", mac[4], mac[5]);
+        if (random && tg_status_store(path, g_id) < 0) say("cannot save the random id in %s: %s", path, strerror(errno));
     }
-    snprintf(out, n, "%s", fresh);
-}
-
-/* the part of the default name that differs between goggles, and the default name itself */
-static void identify(void) {
-    char serial[128] = "";
-    if (read_serial(serial, sizeof serial) < 0) stored_id(serial, sizeof serial);
-    mdns_short_id(serial, g_id);
     snprintf(g_default, sizeof g_default, "%s-%s", TG_MDNS_HOSTNAME_PREFIX, g_id);
 }
 
@@ -297,14 +250,15 @@ static int scan(iface_t *out, int max) {
         int lo = fl & IFF_LOOPBACK;
         if (!(fl & IFF_UP) || !(fl & IFF_RUNNING) || (lo ? !test_loopback() : !(fl & IFF_MULTICAST))) continue;
         uint32_t addr = ((const struct sockaddr_in *)a->ifa_addr)->sin_addr.s_addr;
-        if (!addr) continue;
+        unsigned idx = if_nametoindex(a->ifa_name);
+        if (!addr || !idx) continue;
         int seen = 0;
         for (int i = 0; i < n; i++) seen |= !strcmp(out[i].name, a->ifa_name);
         if (seen) continue;
         iface_t *f = &out[n++];
         memset(f, 0, sizeof *f);
         snprintf(f->name, sizeof f->name, "%s", a->ifa_name);
-        f->idx = if_nametoindex(a->ifa_name);
+        f->idx = idx;
         f->addr = addr;
         f->mask = ((const struct sockaddr_in *)a->ifa_netmask)->sin_addr.s_addr;
     }
@@ -341,7 +295,7 @@ static void join_group(iface_t *f) {
 static void goodbye(const iface_t *f, const char *host) {
     uint8_t b[PACKET_MAX];
     size_t n = mdns_announce(host, g_id, f->addr, 0, b, sizeof b);
-    if (n && f->sent) send_group(f, b, n);
+    if (n) send_group(f, b, n);
 }
 
 static void announce(iface_t *f, long long now) {
@@ -366,7 +320,7 @@ static void retire(iface_t *f) {
     }
 }
 
-static void state_publish(void) {
+static int state_publish(void) {
     char b[sizeof g_state];
     int k = tg_status_self(b, sizeof b);
     k += snprintf(b + k, sizeof b - (size_t)k, "tone=%s\nvalue=%s\n", g_host[0] ? "green" : "grey", g_host[0] ? "Announcing" : "Idle");
@@ -376,11 +330,15 @@ static void state_publish(void) {
         inet_ntop(AF_INET, &g_if[i].addr, ip, sizeof ip);
         k += snprintf(b + k, sizeof b - (size_t)k, "interface=%s\t%s\n", g_if[i].name, ip);
     }
-    if ((size_t)k >= sizeof b || !strcmp(b, g_state)) return;
+    if (!strcmp(b, g_state)) return 0;
     char path[256];
     mdns_run_path(path, sizeof path, TG_MDNS_STATE_FILE);
-    if (tg_status_store(path, b) == 0) snprintf(g_state, sizeof g_state, "%s", b);
-    else say("cannot write %s: %s", path, strerror(errno));
+    if (tg_status_store(path, b) < 0) {
+        say("cannot write %s: %s", path, strerror(errno));
+        return -1;
+    }
+    snprintf(g_state, sizeof g_state, "%s", b);
+    return 0;
 }
 
 static void apply_host(const char *host, long long now) {
@@ -445,9 +403,9 @@ static iface_t *by_index(unsigned idx) {
     return NULL;
 }
 
-/* Queries from the network. A reply goes to the group (rate limited per interface), or to the asker when it
- * asked for that (QU) or does not speak mDNS on port 5353 (legacy; capped). Only askers on the interface's own
- * subnet are answered (RFC 6762 11): a spoofed off-link source gets nothing. */
+/* Queries from the network. A reply goes to the group (each record at most once per reply_ms and interface), or to the
+ * asker when it asked for that (QU) or does not speak mDNS on port 5353 (legacy; capped). Only askers on the
+ * interface's own subnet are answered (RFC 6762 11): a spoofed off-link source gets nothing. */
 static void serve(long long now) {
     static long long window;
     static int unicasts;
@@ -468,15 +426,20 @@ static void serve(long long now) {
             }
         if (!f || (from.sin_addr.s_addr & f->mask) != (f->addr & f->mask)) continue;
         int unicast;
-        size_t r = mdns_answer(buf, (size_t)n, g_host, g_id, f->addr, ntohs(from.sin_port) != test_port(), out, sizeof out, &unicast);
+        unsigned records = 0;
+        for (int i = 0; i < MDNS_RECORDS; i++)
+            if (f->replied[i] && now - f->replied[i] < TG_MDNS_REPLY_MS) records |= 1u << i;
+        size_t r = mdns_answer(buf, (size_t)n, g_host, g_id, f->addr, ntohs(from.sin_port) != test_port(), out, sizeof out, &unicast, &records);
         if (!r) continue;
         if (unicast) {
             if (now - window >= 1000) { window = now; unicasts = 0; }
             if (++unicasts > TG_MDNS_UNICAST_PER_S) continue;
-            sendto(g_sock, out, r, 0, (struct sockaddr *)&from, sizeof from);
+            /* the query's IP_PKTINFO, still in m, keeps the reply on its interface */
+            iov = (struct iovec){ out, r };
+            sendmsg(g_sock, &m, 0);
         } else {
-            if (f->replied && now - f->replied < TG_MDNS_REPLY_MS) continue;
-            f->replied = now;
+            for (int i = 0; i < MDNS_RECORDS; i++)
+                if (records >> i & 1) f->replied[i] = now;
             send_group(f, out, r);
         }
     }
@@ -522,8 +485,12 @@ int mdns_daemon(int ready_fd, int foreground, int lock_fd) {
     long long now = now_ms();
     if (read_hostname(h, sizeof h) == 0) apply_host(h, now);
     sync_ifaces(now);
+    /* without its state file nothing could find or stop this process */
+    if (state_publish() < 0) {
+        ready(ready_fd, "cannot write the state file");
+        return 1;
+    }
     announce_due(now);
-    state_publish();
     say("up, port %d", test_port());
     ready(ready_fd, NULL);
     if (lock_fd >= 0) close(lock_fd);

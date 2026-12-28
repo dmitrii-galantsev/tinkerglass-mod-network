@@ -17,11 +17,18 @@ const GEN = resolve(HERE, "../gen");
 const TMP = tmpDir("network-mdns-");
 const DRIVER = join(TMP, "mdns_driver");
 const PROGRAM = join(TMP, "network_mdns");
+const MAC_FILE = join(TMP, "softmac.bin");
 const FLAGS = ["-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-DTG_MDNS_HOST_TEST", "-I", SDK, "-I", GEN, "-I", SRC];
 
-hostC.before(() => ccSanitized(DRIVER, join(HERE, "mdns_driver.c"), [...FLAGS, join(SRC, "packet.c")]));
+hostC.before(() => {
+  writeFileSync(MAC_FILE, Buffer.from("0200000013b7", "hex"));
+  ccSanitized(DRIVER, join(HERE, "mdns_driver.c"), [...FLAGS, join(SRC, "packet.c")]);
+});
 linuxC.before(() => execFileSync("cc", [...FLAGS, "-o", PROGRAM, ...["main.c", "daemon.c", "packet.c"].map((f) => join(SRC, f))]));
-hostC.after(() => rmSync(TMP, { recursive: true, force: true }));
+hostC.after(() => {
+  for (const e of fixtures) cli(e, "down");
+  rmSync(TMP, { recursive: true, force: true });
+});
 
 hostC.test("packets: A, AAAA (NSEC), QU, legacy, compression, malformed input and announcements", () => {
   assert.equal(execFileSync(DRIVER, { encoding: "utf8" }).trim(), "ok");
@@ -35,14 +42,12 @@ hostC.test("the build lists the program and its switch, and the contract has the
   assert.ok(contract.mdns.hostname_max <= 63);
 });
 
-// the id of this serial number (a salted hash, see mdns_driver.c), and the name it makes
-const SERIAL = "TESTSERIAL123";
-const ID = "ddbde1";
+const ID = "13b7";
 const DEFAULT = `${contract.mdns.hostname_prefix}-${ID}`;
 const INSTANCE = (host: string) => `${host}.${contract.mdns.service}.local`;
 
 interface Env { run: string; conf: string; data: string; env: NodeJS.ProcessEnv }
-let seq = 0;
+const fixtures: Env[] = [];
 
 async function freePort(): Promise<number> {
   const s = createSocket("udp4");
@@ -53,7 +58,7 @@ async function freePort(): Promise<number> {
 }
 
 async function fixture(conf: string): Promise<Env> {
-  const root = join(TMP, `r${seq++}`);
+  const root = join(TMP, `r${fixtures.length}`);
   const run = join(root, "run");
   mkdirSync(run, { recursive: true });
   const data = join(root, "data");
@@ -61,7 +66,9 @@ async function fixture(conf: string): Promise<Env> {
   const confFile = join(root, "network.conf");
   writeFileSync(confFile, conf);
   const port = String(await freePort());
-  return { run, conf: confFile, data, env: { PATH: process.env.PATH, TG_RUN_DIR: run, TG_DATA_DIR: data, TG_CONFIG_FILE: confFile, TG_MDNS_PORT: port, TG_MDNS_LOOPBACK: "1", TG_MDNS_SERIAL: SERIAL } };
+  const e: Env = { run, conf: confFile, data, env: { PATH: process.env.PATH, TG_RUN_DIR: run, TG_DATA_DIR: data, TG_CONFIG_FILE: confFile, TG_MDNS_PORT: port, TG_MDNS_LOOPBACK: "1", TG_MDNS_MAC_FILE: MAC_FILE } };
+  fixtures.push(e);
+  return e;
 }
 
 const port = (e: Env) => Number(e.env.TG_MDNS_PORT);
@@ -117,6 +124,16 @@ async function ask(e: Env, name: string, type = 1, wait = 600): Promise<Reply | 
   } finally {
     s.close();
   }
+}
+
+/** What the responder sends to the group, as it arrives. */
+async function listen(e: Env) {
+  const s = createSocket({ type: "udp4", reuseAddr: true }).unref();
+  const got: Reply[] = [];
+  s.on("message", (m) => { if (m[2]! & 0x80) got.push(parse(m, Buffer.alloc(12))); });
+  await new Promise<void>((ok) => s.bind(port(e), contract.mdns.group, ok));
+  s.addMembership(contract.mdns.group, "127.0.0.1");
+  return { got, send: (q: Buffer) => s.send(q, port(e), "127.0.0.1"), close: () => s.close() };
 }
 
 const spawned: ChildProcess[] = [];
@@ -196,27 +213,60 @@ linuxC.test("the log is in the run dir and says what it answers on", async () =>
   p.kill("SIGTERM");
   await exited(p);
   const log = readFileSync(join(e.run, contract.mdns.log_file), "utf8");
-  assert.match(log, /lo 127\.0\.0\.1: answering for tinkerglass-ddbde1\.local/);
+  assert.match(log, /lo 127\.0\.0\.1: answering for tinkerglass-13b7\.local/);
   assert.match(log, /stopping/);
 });
 
-linuxC.test("the default name comes from a hash of the serial number, made once and kept where there is none", async () => {
+linuxC.test("without a MAC the default name is random and kept, also after an empty id file", async () => {
   const e = await fixture("");
-  assert.ok(!DEFAULT.includes(SERIAL));
-  const none = { ...e.env, TG_MDNS_SERIAL: "" };
-  const names = [];
-  for (let i = 0; i < 2; i++) {
-    const p = spawn(PROGRAM, ["run"], { env: none, stdio: "ignore" });
-    spawned.push(p);
-    await until("named", () => /^hostname=/m.test(stateText(e)));
-    names.push(/^hostname=(.*)\.local$/m.exec(stateText(e))![1]);
-    p.kill("SIGTERM");
-    await exited(p);
+  e.env.TG_MDNS_MAC_FILE = join(TMP, "none");
+  const idFile = join(e.data, contract.mdns.id_file);
+  writeFileSync(idFile, "");
+  const name = () => {
+    const up = cli(e, "up");
+    assert.equal(up.status, 0, up.err);
+    const host = /^hostname=(.*)\.local$/m.exec(stateText(e))![1];
+    cli(e, "down");
+    return host;
+  };
+  const first = name();
+  assert.equal(first, `${contract.mdns.hostname_prefix}-${readFileSync(idFile, "utf8")}`);
+  assert.match(first!, /-[0-9a-f]{4}$/);
+  assert.equal(name(), first);
+});
+
+linuxC.test("up fails and leaves nothing running when the state file cannot be written", async () => {
+  const e = await fixture("hostname=lost\n");
+  mkdirSync(stateFile(e));
+  const group = await listen(e);
+  const up = cli(e, "up");
+  assert.equal(up.status, 1);
+  assert.match(up.err, /cannot write the state file/);
+  assert.equal(await ask(e, "lost.local"), null);
+  group.close();
+  assert.deepEqual(group.got, [], "nothing was announced");
+});
+
+linuxC.test("the group gets each record once a second, other records at once, and a goodbye", async () => {
+  const e = await fixture("hostname=busy\n");
+  assert.equal(cli(e, "up").status, 0);
+  const group = await listen(e);
+  for (const [name, type] of [["busy.local", 1], [`${contract.mdns.service}.local`, 12], ["busy.local", 1]] as const) {
+    group.send(queryPacket(name, type));
+    await sleep(50);
   }
-  assert.match(names[0]!, new RegExp(`^${contract.mdns.hostname_prefix}-[0-9a-f]{${contract.mdns.id_len}}$`));
-  assert.equal(names[1], names[0], "the same name after a restart");
-  const kept = readFileSync(join(e.data, contract.mdns.id_file), "utf8");
-  assert.match(kept, /^[0-9a-f]{16}$/);
+  assert.deepEqual(group.got.map((r) => r.types), [[1], [12, 33, 16]]);
+  cli(e, "down");
+  await sleep(50);
+  group.close();
+  assert.deepEqual([group.got.at(-1)!.types, group.got.at(-1)!.ttl], [[12, 33, 16, 1], 0]);
+});
+
+linuxC.test("a saved id wins over the MAC", async () => {
+  const e = await fixture("");
+  writeFileSync(join(e.data, contract.mdns.id_file), "beef\n");
+  assert.equal(cli(e, "up").status, 0);
+  assert.match(stateText(e), /^hostname=tinkerglass-beef\.local$/m);
 });
 
 linuxC.test("DNS-SD: a browse lists the instance with its SRV, TXT and address; the type enumeration lists the type", async () => {

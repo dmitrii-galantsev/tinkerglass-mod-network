@@ -42,7 +42,7 @@ the default.
 | `channel_5g` | `36` | 5 GHz hotspot channel: `36`, `40`, `44`, `48` |
 | `band` | `24` | join scanning and association only: `both`, `5low`, `5`, `24` (below) |
 | `country` | `US` | 5 GHz hotspot country; a saved ISO country code wins, empty uses the default |
-| `hostname` | `auto` | the mDNS name, `<hostname>.local` ([mDNS](#mdns)): `auto` (also a missing or malformed value) is `tinkerglass-<id>`, six hex digits derived from the serial number; otherwise 1 to 63 letters, digits or hyphens, none at either end; empty announces nothing. Applies live, to the mDNS switch only. `tg network` does not take `--hostname`: set it with `tg config network hostname=<name>` or in the web panel |
+| `hostname` | `auto` | the mDNS name, `<hostname>.local` ([mDNS](#mdns)): `auto` (also a missing or malformed value) is `tinkerglass-<id>`, the last four hex digits of the Wi-Fi MAC; otherwise 1 to 63 letters, digits or hyphens, none at either end; empty announces nothing. Applies live, to the mDNS switch only. `tg network` does not take `--hostname`: set it with `tg config network hostname=<name>` or in the web panel |
 
 They apply at once: while a link is up, its holder sees a change of the mode or of the settings that
 mode uses, takes the link down and runs `up` again; a link that is down
@@ -298,16 +298,15 @@ the USB network (`rndis0`, 192.168.60.2). It is off after a boot, like the Netwo
 - **IPv4 only.** It answers A (and ANY) questions with the address of the interface the question arrived on, never
   another interface's. A question for AAAA is answered with an NSEC saying the name has no other type, so a resolver
   does not wait for an IPv6 address; no IPv6 is announced or answered.
-- **A name of their own.** `auto` makes the name `tinkerglass-<id>`; the id is six hex digits of a salted FNV-1a
-  hash of the serial number (`androidboot.serialno` on the kernel command line, else the `ro.serialno` property), so
-  goggles on one network differ and the serial number itself never leaves them. Where neither can be read, the
-  id is made from a random number once and kept in the mod's data folder (`mdns.id`), so it survives a restart (when
-  that folder cannot be written it lasts until the next start; the log says so). A name you set replaces it.
+- **A name of their own.** `auto` makes the name `tinkerglass-<id>`; the id is the last four hex digits of the Wi-Fi
+  MAC, the same on every interface. It is read from DJI's copy, `/data/misc/wifi/softmac.bin`, which is there before
+  the Wi-Fi driver loads. (The goggles have no `ro.serialno`, and all of them report the same USB serial.) Without
+  that file the id is random, kept as `device_id` in the mod's data folder. A name you set replaces it.
 - **DNS-SD (RFC 6763).** Each goggles lists one instance, named like the host, of the service type
   `_tinkerglass._tcp`: `dns-sd -B _tinkerglass._tcp` (macOS), `avahi-browse -rt _tinkerglass._tcp` (Linux) or
   `dns-sd -L <name> _tinkerglass._tcp local` give every goggles' name and address, whatever they are called. The
   SRV record has port 0 (a discovery-only entry, as Apple's `_device-info._tcp`: there is no service behind it, the
-  other mods bring their own ports); the TXT record has `txtvers=1` and `id=<id>`, the same six digits as the
+  other mods bring their own ports); the TXT record has `txtvers=1` and `id=<id>`, the same four digits as the
   default name. A browse is answered with the instance's SRV, TXT and the address along, the type enumeration
   (`_services._dns-sd._udp.local`) with the type, and the announcements carry PTR, SRV, TXT and A. A web page
   cannot send mDNS, so the app cannot browse; the goggles show the name on the mDNS row (More → tinkerglass → Mods →
@@ -325,20 +324,19 @@ the USB network (`rndis0`, 192.168.60.2). It is off after a boot, like the Netwo
   naming a process that is not a `network_mdns` (a reused pid) is not trusted.
 - **What it does not do.** No probing or conflict resolution: a second device with the same name is not noticed.
   No known-answer suppression (a reply a peer already has is only redundant), no queries of its own, no DNS-SD
-  subtypes. Only a sender on the interface's own subnet is answered, multicast replies are limited to one a second
-  per interface, unicast ones to 20 a second. A resolver that does not use port 5353 (`dig -p 5353 @224.0.0.251`)
-  gets a unicast reply with a TTL of 10 s.
-- **Not validated on the goggles yet.** The host test runs the responder on the loopback interface and checks the
-  packets and the lifecycle; that `rndis0` passes multicast frames on the goggles and that the session's domain may
-  open the multicast and netlink sockets is not confirmed. Without netlink the scan alone finds changes, up to a
-  second late (the log says so).
+  subtypes. Only a sender on the interface's own subnet is answered, a multicast reply leaves out the records that
+  went out on that interface less than a second ago, and unicast ones are limited to 20 a second. A resolver that
+  does not use port 5353 (`dig -p 5353 @224.0.0.251`) gets a unicast reply with a TTL of 10 s.
+- **On the goggles** (Goggles 3, SELinux permissive) it was checked over `rndis0`: resolving, browsing, the goodbye
+  and `up`/`down`. The PC needs an address in 192.168.60.0/24, which the goggles do not hand out. Not checked: Wi-Fi
+  clients and SELinux enforcing. Without netlink the scan alone finds changes, up to a second late (the log says so).
 
 The values are in `contract.json` (`mdns`).
 
 ## Tests
 
 `test/mdns.test.ts`: the packet code on hand-built packets (`test/mdns_driver.c`: questions, NSEC, QU, legacy,
-compressed and malformed input, DNS-SD, the id, announcements), then the program built for the host (`-DTG_MDNS_HOST_TEST`: another
+compressed and malformed input, DNS-SD, announcements), then the program built for the host (`-DTG_MDNS_HOST_TEST`: another
 port, the loopback interface counts) on Linux: answers over UDP, DNS-SD browses, the default name and its stored id, the live rename, `up`/`down`/`toggle`/`status`,
 a stale state file, a taken port.
 `test/network.test.ts` (Linux and a C compiler): the program built for the host with

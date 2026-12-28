@@ -139,8 +139,6 @@ static int cmd_up(void) {
         return EXIT_FAIL;
     }
     if (pid == 0) {
-        /* the responder outlives this command and must not keep the lock */
-        close(lock);
         close(p[0]);
         setsid();
         int null = open("/dev/null", O_RDWR);
@@ -150,7 +148,7 @@ static int cmd_up(void) {
             dup2(null, 2);
             if (null > 2) close(null);
         }
-        _exit(mdns_daemon(p[1], 0, -1));
+        _exit(mdns_daemon(p[1], 0, lock));
     }
     close(p[1]);
     char b[200] = "";

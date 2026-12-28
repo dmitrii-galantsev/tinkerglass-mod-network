@@ -57,8 +57,10 @@ static pkt_t sd_query(const char *a, const char *b, unsigned type, unsigned cls)
     return p;
 }
 
+static unsigned records;
 static size_t answer(const pkt_t *q, int legacy, uint8_t *out, size_t cap, int *unicast) {
-    return mdns_answer(q->b, q->n, "tinkerglass", ID, ADDR, legacy, out, cap, unicast);
+    records = 0;
+    return mdns_answer(q->b, q->n, "tinkerglass", ID, ADDR, legacy, out, cap, unicast, &records);
 }
 
 /* the first record after the header and the echoed questions: name length, type, class, ttl, rdata */
@@ -131,13 +133,15 @@ int main(void) {
     CHECK(answer(&q, 0, out, sizeof out, &uni) == 0);
     header(&q, 0, 0, 1);
     label(&q, "tinkerglass");
-    label(&q, "lo\0cal");
+    p8(&q, 7);
+    memcpy(q.b + q.n, "local\0x", 7);
+    q.n += 7;
     p8(&q, 0);
     p16(&q, 1);
     p16(&q, 1);
     CHECK(answer(&q, 0, out, sizeof out, &uni) == 0);
     q = query("tinkerglass", 1, 1);
-    CHECK(mdns_answer(q.b, q.n, "", ID, ADDR, 0, out, sizeof out, &uni) == 0);
+    CHECK(mdns_answer(q.b, q.n, "", ID, ADDR, 0, out, sizeof out, &uni, &records) == 0);
 
     /* two questions, the second compressed against the first ("local" at offset 12 + 6) */
     header(&q, 0, 0, 2);
@@ -149,6 +153,21 @@ int main(void) {
     p16(&q, 1);
     n = answer(&q, 0, out, sizeof out, &uni);
     CHECK(n && rd16(out + 6) == 1 && record(out, 12).type == 1);
+
+    /* QU for the address and QM for the service: other listeners need the second, so the reply is multicast */
+    header(&q, 0, 0, 2);
+    question(&q, "tinkerglass", "local", 1, 0x8001);
+    label(&q, "_tinkerglass");
+    question(&q, "_tcp", "local", 12, 1);
+    CHECK(answer(&q, 0, out, sizeof out, &uni) && !uni && rd16(out + 6) == 2);
+
+    /* records that just went to the group are left out of the next reply to it, but not of a unicast one */
+    q = query("tinkerglass", 1, 1);
+    CHECK(answer(&q, 0, out, sizeof out, &uni));
+    CHECK(mdns_answer(q.b, q.n, "tinkerglass", ID, ADDR, 0, out, sizeof out, &uni, &records) == 0);
+    CHECK(mdns_answer(q.b, q.n, "tinkerglass", ID, ADDR, 1, out, sizeof out, &uni, &records));
+    q = sd_query("_tinkerglass", "_tcp", 12, 1);
+    CHECK(mdns_answer(q.b, q.n, "tinkerglass", ID, ADDR, 0, out, sizeof out, &uni, &records) && rd16(out + 6) == 1 && rd16(out + 10) == 2);
 
     /* a legacy resolver (not port 5353): unicast, its id and question echoed, no cache-flush, a short ttl */
     q = query("tinkerglass", 1, 1);
@@ -177,7 +196,8 @@ int main(void) {
     p16(&q, 28);
     p16(&q, 1);
     for (size_t k = 0; k <= q.n; k++) {
-        size_t r2 = mdns_answer(q.b, k, "tinkerglass", ID, ADDR, 0, out, sizeof out, &uni);
+        records = 0;
+        size_t r2 = mdns_answer(q.b, k, "tinkerglass", ID, ADDR, 0, out, sizeof out, &uni, &records);
         CHECK(k == q.n ? r2 > 0 : r2 == 0);
     }
     header(&q, 0, 0, 1);
@@ -206,7 +226,8 @@ int main(void) {
         size_t len = (seed = seed * 1103515245 + 12345) >> 16 & 255;
         for (size_t j = 0; j < len; j++) noise[j] = (uint8_t)((seed = seed * 1103515245 + 12345) >> 16);
         if (len > 12 && i % 2) { noise[2] &= 0x7f; noise[3] = 0; noise[4] = 0; noise[5] = 1 + (uint8_t)(i % 3); }
-        mdns_answer(noise, len, "tinkerglass", ID, ADDR, i % 5 == 0, out, sizeof out, &uni);
+        records = 0;
+        mdns_answer(noise, len, "tinkerglass", ID, ADDR, i % 5 == 0, out, sizeof out, &uni, &records);
     }
 
     /* announcements: the service's PTR, SRV and TXT and the address, or their withdrawal (ttl 0); nothing without a name */
@@ -244,11 +265,18 @@ int main(void) {
     r = record(out, r.end);
     CHECK(r.type == 1 && !memcmp(r.rdata, &ADDR, 4) && r.end == n);
     /* ... the same with an empty id: only txtvers */
-    n = mdns_answer(q.b, q.n, "tinkerglass", "", ADDR, 0, out, sizeof out, &uni);
+    records = 0;
+    n = mdns_answer(q.b, q.n, "tinkerglass", "", ADDR, 0, out, sizeof out, &uni, &records);
     r = record(out, record(out, record(out, 12).end).end);
     CHECK(r.type == 16 && r.rdlen == 10);
     /* a legacy browse is answered the same, unicast */
     CHECK(answer(&q, 1, out, sizeof out, &uni) && uni);
+    /* ... without the additional records when they would pass 512 bytes */
+    char host[64] = "";
+    memset(host, 'a', 63);
+    uint8_t big[2048];
+    n = mdns_answer(q.b, q.n, host, ID, ADDR, 1, big, sizeof big, &uni, &records);
+    CHECK(n && n <= 512 && rd16(big + 6) == 1 && rd16(big + 10) == 0 && record(big, q.n).end == n);
     /* the type enumeration lists the type */
     header(&q, 0, 0, 1);
     label(&q, "_services");
@@ -275,15 +303,6 @@ int main(void) {
     label(&q, "_tinkerglass");
     question(&q, "_tcp", "local", 33, 1);
     CHECK(answer(&q, 0, out, sizeof out, &uni) == 0);
-
-    /* the short id: six hex digits of a salted hash, not the serial number */
-    char id[TG_MDNS_ID_LEN + 1];
-    mdns_short_id("0123456789ABCDEF", id);
-    CHECK(!strcmp(id, "d87d3d"));
-    mdns_short_id("TESTSERIAL123", id);
-    CHECK(!strcmp(id, "ddbde1"));
-    mdns_short_id("", id);
-    CHECK(!strcmp(id, "d32f4f"));
 
     CHECK(mdns_hostname_ok("tinkerglass") && mdns_hostname_ok("a") && mdns_hostname_ok("Goggles-3") && mdns_hostname_ok("3d"));
     char l63[64], l64[65];

@@ -17,8 +17,8 @@
 #define TG_MDNS_DOMAIN "local"
 #define TG_MDNS_HOSTNAME_AUTO "auto"
 #define TG_MDNS_HOSTNAME_PREFIX "tinkerglass"
-#define TG_MDNS_ID_LEN 6
-#define TG_MDNS_ID_FILE "mdns.id"
+#define TG_MDNS_MAC_FILE "/data/misc/wifi/softmac.bin"
+#define TG_MDNS_ID_FILE "device_id"
 #define TG_MDNS_SERVICE "_tinkerglass._tcp"
 #define TG_MDNS_SERVICE_PORT 0
 #define TG_MDNS_HOSTNAME_MAX 63

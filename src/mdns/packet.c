@@ -12,6 +12,9 @@ enum { T_A = 1, T_PTR = 12, T_TXT = 16, T_AAAA = 28, T_SRV = 33, T_NSEC = 47, T_
 #define SERVICE_NAME TG_MDNS_SERVICE "." TG_MDNS_DOMAIN
 #define ENUM_NAME "_services._dns-sd._udp." TG_MDNS_DOMAIN
 #define QUESTIONS_MAX 32
+#define LEGACY_MAX 512     /* what a resolver without EDNS takes */
+
+enum { R_NSEC = 1, R_ENUM = 2, R_PTR = 4, R_SRV = 8, R_TXT = 16, R_A = 32 };     /* MDNS_RECORDS bits */
 
 int mdns_hostname_ok(const char *s) {
     size_t n = strlen(s);
@@ -56,16 +59,6 @@ static int read_name(const uint8_t *p, size_t len, size_t off, char *out, size_t
         for (unsigned i = 0; i < c; i++) out[o++] = p[pos + 1 + i] == '.' || !p[pos + 1 + i] ? '?' : lower((char)p[pos + 1 + i]);
         pos += 1 + c;
     }
-}
-
-/* the name is a hash, not the serial number: the name goes out in clear to every network */
-void mdns_short_id(const char *serial, char *out) {
-    uint64_t h = 1469598103934665603ull;
-    for (const char *c = "tinkerglass.mdns:"; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
-    for (const char *c = serial; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
-    h ^= h >> 32;
-    for (int i = 0; i < TG_MDNS_ID_LEN; i++) out[i] = "0123456789abcdef"[(h >> (4 * (TG_MDNS_ID_LEN - 1 - i))) & 15];
-    out[TG_MDNS_ID_LEN] = 0;
 }
 
 typedef struct { uint8_t *p; size_t cap, n; int bad; } wr_t;
@@ -155,8 +148,17 @@ static int names(const char *host, int fold, char *self, char *inst, size_t cap)
     return 0;
 }
 
+static void put_records(wr_t *w, unsigned set, const char *self, const char *inst, const char *id, uint32_t addr, unsigned cls, uint32_t ttl) {
+    if (set & R_NSEC) put_nsec(w, self, cls, ttl);
+    if (set & R_ENUM) put_ptr(w, ENUM_NAME, SERVICE_NAME, ttl);
+    if (set & R_PTR) put_ptr(w, SERVICE_NAME, inst, ttl);
+    if (set & R_SRV) put_srv(w, inst, self, cls, ttl);
+    if (set & R_TXT) put_txt(w, inst, id, cls, ttl);
+    if (set & R_A) put_a(w, self, addr, cls, ttl);
+}
+
 size_t mdns_answer(const uint8_t *q, size_t len, const char *host, const char *id, uint32_t addr, int legacy, uint8_t *out,
-                   size_t cap, int *unicast) {
+                   size_t cap, int *unicast, unsigned *records) {
     *unicast = 0;
     char want[MDNS_NAME_MAX], want_inst[MDNS_NAME_MAX], self[MDNS_NAME_MAX], inst[MDNS_NAME_MAX];
     if (len < 12 || names(host, 1, want, want_inst, sizeof want) < 0) return 0;
@@ -165,7 +167,8 @@ size_t mdns_answer(const uint8_t *q, size_t len, const char *host, const char *i
     if ((flags & 0x8000) || ((flags >> 11) & 15) || !qd || qd > QUESTIONS_MAX || (legacy && qd != 1)) return 0;
 
     size_t off = 12, qend = 12;
-    int a = 0, nsec = 0, meta = 0, ptr = 0, srv = 0, txt = 0, qu = 0;
+    unsigned ans = 0;
+    int qm = 0;
     for (unsigned i = 0; i < qd; i++) {
         char name[MDNS_NAME_MAX];
         size_t next = 0;
@@ -175,47 +178,50 @@ size_t mdns_answer(const uint8_t *q, size_t len, const char *host, const char *i
         if (!i) qend = off;
         if ((cls & 0x7fff) != C_IN && (cls & 0x7fff) != T_ANY) continue;
         if (!strcmp(name, want)) {
-            if (type == T_A || type == T_ANY) a = 1;
-            else if (type == T_AAAA) nsec = 1;
+            if (type == T_A || type == T_ANY) ans |= R_A;
+            else if (type == T_AAAA) ans |= R_NSEC;
             else continue;
         } else if (!strcmp(name, ENUM_NAME) && (type == T_PTR || type == T_ANY)) {
-            meta = 1;
+            ans |= R_ENUM;
         } else if (!strcmp(name, SERVICE_NAME) && (type == T_PTR || type == T_ANY)) {
-            ptr = 1;
+            ans |= R_PTR;
         } else if (!strcmp(name, want_inst) && (type == T_SRV || type == T_TXT || type == T_ANY)) {
-            srv |= type != T_TXT;
-            txt |= type != T_SRV;
+            ans |= (type != T_TXT ? R_SRV : 0) | (type != T_SRV ? R_TXT : 0);
         } else {
             continue;
         }
-        qu |= !!(cls & C_FLUSH);
+        qm |= !(cls & C_FLUSH);
     }
-    if (!(a || nsec || meta || ptr || srv || txt)) return 0;
+    /* RFC 6763 12: the instance's records and the address come along with a browse, and the address with a SRV;
+     * with only an NSEC the address is a courtesy */
+    unsigned extra = (ans & R_PTR ? R_SRV | R_TXT | R_A : ans & (R_NSEC | R_SRV) ? R_A : 0) & ~ans;
+    *unicast = legacy || !qm;
+    if (!*unicast) {
+        ans &= ~*records;
+        extra &= ~*records;
+    }
+    if (!ans) return 0;
     names(host, 0, self, inst, sizeof self);
 
     unsigned cls = legacy ? C_IN : C_IN | C_FLUSH;
     uint32_t ttl = legacy && TG_MDNS_LEGACY_TTL < TG_MDNS_TTL ? TG_MDNS_LEGACY_TTL : TG_MDNS_TTL;
-    /* RFC 6763 12: the instance's records and the address come along with a browse, and the address with a SRV;
-     * with only an NSEC the address is a courtesy */
-    int add_srv = ptr && !srv, add_txt = ptr && !txt, add_a = !a && (nsec || srv || ptr);
     wr_t w = { out, cap, 0, 0 };
     put16(&w, legacy ? rd16(q) : 0);
     put16(&w, 0x8400);
     put16(&w, legacy ? 1 : 0);
-    put16(&w, (unsigned)(a + nsec + meta + ptr + srv + txt));
+    put16(&w, (unsigned)__builtin_popcount(ans));
     put16(&w, 0);
-    put16(&w, (unsigned)(add_srv + add_txt + add_a));
+    put16(&w, (unsigned)__builtin_popcount(extra));
     if (legacy) put(&w, q + 12, qend - 12);
-    if (a) put_a(&w, self, addr, cls, ttl);
-    if (nsec) put_nsec(&w, self, cls, ttl);
-    if (meta) put_ptr(&w, ENUM_NAME, SERVICE_NAME, ttl);
-    if (ptr) put_ptr(&w, SERVICE_NAME, inst, ttl);
-    if (srv) put_srv(&w, inst, self, cls, ttl);
-    if (txt) put_txt(&w, inst, id, cls, ttl);
-    if (add_srv) put_srv(&w, inst, self, cls, ttl);
-    if (add_txt) put_txt(&w, inst, id, cls, ttl);
-    if (add_a) put_a(&w, self, addr, cls, ttl);
-    *unicast = legacy || qu;
+    put_records(&w, ans, self, inst, id, addr, cls, ttl);
+    size_t answers = w.n;
+    put_records(&w, extra, self, inst, id, addr, cls, ttl);
+    if (legacy && w.n > LEGACY_MAX) {
+        w.n = answers;
+        out[11] = 0;
+        extra = 0;
+    }
+    *records = ans | extra;
     return w.bad ? 0 : w.n;
 }
 
@@ -229,9 +235,6 @@ size_t mdns_announce(const char *host, const char *id, uint32_t addr, uint32_t t
     put16(&w, 4);
     put16(&w, 0);
     put16(&w, 0);
-    put_ptr(&w, SERVICE_NAME, inst, ttl);
-    put_srv(&w, inst, self, C_IN | C_FLUSH, ttl);
-    put_txt(&w, inst, id, C_IN | C_FLUSH, ttl);
-    put_a(&w, self, addr, C_IN | C_FLUSH, ttl);
+    put_records(&w, R_PTR | R_SRV | R_TXT | R_A, self, inst, id, addr, C_IN | C_FLUSH, ttl);
     return w.bad ? 0 : w.n;
 }
