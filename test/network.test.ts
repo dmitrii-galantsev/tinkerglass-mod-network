@@ -1829,7 +1829,7 @@ test("CLI: a down resets the interface of a holder that died during its wait, be
 });
 
 test("tg: a switch with a value is refused before anything reaches the goggles", () => {
-  const tg = join(HERE, "../../../tg");
+  const tg = join(HERE, "../../../bin/tg.js");
   // every adb call is recorded and fails: none may happen
   const calls = join(TMP, "adb.calls"), adb = join(TMP, "fake-adb");
   writeFileSync(adb, `#!/bin/sh\necho "$@" >> "${calls}"\nexit 1\n`, { mode: 0o755 });
