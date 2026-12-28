@@ -92,8 +92,8 @@ test("stored values read as the program reads them", () => {
 });
 
 test("the mDNS name is a DNS label, empty announces nothing, and a stored bad one reads as the default", () => {
-  assert.equal(DEFAULTS.hostname, "tinkerglass");
-  for (const ok of ["tinkerglass", "Goggles-3", "a", "3d", "a".repeat(63), ""]) assert.equal(invalid("hostname", ok), null, ok);
+  assert.equal(DEFAULTS.hostname, "auto");
+  for (const ok of ["auto", "tinkerglass", "Goggles-3", "a", "3d", "a".repeat(63), ""]) assert.equal(invalid("hostname", ok), null, ok);
   for (const bad of ["-a", "a-", "a b", "a.b", "a_b", "é", "a\n", "a".repeat(64)]) assert.match(invalid("hostname", bad)!, /letters, digits or hyphens/, JSON.stringify(bad));
   assert.equal(fromConfig({ hostname: "goggles" }).hostname, "goggles");
   assert.equal(fromConfig({ hostname: "" }).hostname, "", "present and empty: none, as the program reads it");

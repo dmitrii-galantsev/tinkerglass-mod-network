@@ -31,11 +31,17 @@ hostC.test("the build lists the program and its switch, and the contract has the
   assert.deepEqual(manifest.build.bins.network_mdns.src, ["src/mdns/*.c"]);
   const entry = manifest.menu.find((m) => m.run === "network_mdns");
   assert.deepEqual([entry?.kind, entry?.args, entry?.state], ["toggle", ["toggle"], `network/${contract.mdns.state_file}`]);
-  assert.equal(manifest.config.hostname.default, contract.mdns.default_hostname);
+  assert.equal(manifest.config.hostname.default, contract.mdns.hostname_auto);
   assert.ok(contract.mdns.hostname_max <= 63);
 });
 
-interface Env { run: string; conf: string; env: NodeJS.ProcessEnv }
+// the id of this serial number (a salted hash, see mdns_driver.c), and the name it makes
+const SERIAL = "TESTSERIAL123";
+const ID = "ddbde1";
+const DEFAULT = `${contract.mdns.hostname_prefix}-${ID}`;
+const INSTANCE = (host: string) => `${host}.${contract.mdns.service}.local`;
+
+interface Env { run: string; conf: string; data: string; env: NodeJS.ProcessEnv }
 let seq = 0;
 
 async function freePort(): Promise<number> {
@@ -50,10 +56,12 @@ async function fixture(conf: string): Promise<Env> {
   const root = join(TMP, `r${seq++}`);
   const run = join(root, "run");
   mkdirSync(run, { recursive: true });
+  const data = join(root, "data");
+  mkdirSync(data);
   const confFile = join(root, "network.conf");
   writeFileSync(confFile, conf);
   const port = String(await freePort());
-  return { run, conf: confFile, env: { PATH: process.env.PATH, TG_RUN_DIR: run, TG_CONFIG_FILE: confFile, TG_MDNS_PORT: port, TG_MDNS_LOOPBACK: "1" } };
+  return { run, conf: confFile, data, env: { PATH: process.env.PATH, TG_RUN_DIR: run, TG_DATA_DIR: data, TG_CONFIG_FILE: confFile, TG_MDNS_PORT: port, TG_MDNS_LOOPBACK: "1", TG_MDNS_SERIAL: SERIAL } };
 }
 
 const port = (e: Env) => Number(e.env.TG_MDNS_PORT);
@@ -75,7 +83,7 @@ function queryPacket(name: string, type: number): Buffer {
   return Buffer.concat([head, ...labels, Buffer.from([0]), tail]);
 }
 
-interface Reply { id: number; answers: number; additional: number; types: number[]; address?: string; ttl?: number }
+interface Reply { id: number; answers: number; additional: number; types: number[]; address?: string; ttl?: number; txt?: string[]; port?: number }
 
 function parse(m: Buffer, query: Buffer): Reply {
   const skipName = (o: number) => { while (m[o]) o += 1 + m[o]!; return o + 1; };
@@ -86,6 +94,11 @@ function parse(m: Buffer, query: Buffer): Reply {
     const type = m.readUInt16BE(o);
     reply.types.push(type);
     if (type === 1) { reply.address = [...m.subarray(o + 10, o + 14)].join("."); reply.ttl = m.readUInt32BE(o + 4); }
+    if (type === 33) reply.port = m.readUInt16BE(o + 14);
+    if (type === 16) {
+      reply.txt = [];
+      for (let k = o + 10; k < o + 10 + m.readUInt16BE(o + 8); k += 1 + m[k]!) reply.txt.push(m.subarray(k + 1, k + 1 + m[k]!).toString());
+    }
     o += 10 + m.readUInt16BE(o + 8);
   }
   return reply;
@@ -155,16 +168,22 @@ linuxC.test("the hostname applies live: a new name replaces the old, empty idles
   await until("idle", () => /^value=Idle$/m.test(stateText(e)));
   assert.doesNotMatch(stateText(e), /hostname=/);
   assert.equal(await ask(e, "second.local"), null);
-  assert.equal(await ask(e, "tinkerglass.local"), null);
+  assert.equal(await ask(e, `${DEFAULT}.local`), null);
 
   writeFileSync(e.conf, "hostname=not a name\n");
-  await until("the default", () => stateText(e).includes(`hostname=${contract.mdns.default_hostname}.local`));
-  assert.ok(await ask(e, `${contract.mdns.default_hostname}.local`));
+  await until("the default", () => stateText(e).includes(`hostname=${DEFAULT}.local`));
+  assert.ok(await ask(e, `${DEFAULT}.local`));
+  assert.equal(await ask(e, "tinkerglass.local"), null, "the default carries the id");
+
+  writeFileSync(e.conf, "hostname=zzz\n");
+  await until("another name", () => stateText(e).includes("hostname=zzz.local"));
+  writeFileSync(e.conf, `hostname=${contract.mdns.hostname_auto}\n`);
+  await until("auto is the default", () => stateText(e).includes(`hostname=${DEFAULT}.local`));
 
   writeFileSync(e.conf, "hostname=zzz\n");
   await until("another name", () => stateText(e).includes("hostname=zzz.local"));
   rmSync(e.conf);
-  await until("the default without a file", () => stateText(e).includes("hostname=tinkerglass.local"));
+  await until("the default without a file", () => stateText(e).includes(`hostname=${DEFAULT}.local`));
 
   p.kill("SIGTERM");
   assert.equal(await exited(p), 0);
@@ -177,8 +196,48 @@ linuxC.test("the log is in the run dir and says what it answers on", async () =>
   p.kill("SIGTERM");
   await exited(p);
   const log = readFileSync(join(e.run, contract.mdns.log_file), "utf8");
-  assert.match(log, /lo 127\.0\.0\.1: answering for tinkerglass\.local/);
+  assert.match(log, /lo 127\.0\.0\.1: answering for tinkerglass-ddbde1\.local/);
   assert.match(log, /stopping/);
+});
+
+linuxC.test("the default name comes from a hash of the serial number, made once and kept where there is none", async () => {
+  const e = await fixture("");
+  assert.ok(!DEFAULT.includes(SERIAL));
+  const none = { ...e.env, TG_MDNS_SERIAL: "" };
+  const names = [];
+  for (let i = 0; i < 2; i++) {
+    const p = spawn(PROGRAM, ["run"], { env: none, stdio: "ignore" });
+    spawned.push(p);
+    await until("named", () => /^hostname=/m.test(stateText(e)));
+    names.push(/^hostname=(.*)\.local$/m.exec(stateText(e))![1]);
+    p.kill("SIGTERM");
+    await exited(p);
+  }
+  assert.match(names[0]!, new RegExp(`^${contract.mdns.hostname_prefix}-[0-9a-f]{${contract.mdns.id_len}}$`));
+  assert.equal(names[1], names[0], "the same name after a restart");
+  const kept = readFileSync(join(e.data, contract.mdns.id_file), "utf8");
+  assert.match(kept, /^[0-9a-f]{16}$/);
+});
+
+linuxC.test("DNS-SD: a browse lists the instance with its SRV, TXT and address; the type enumeration lists the type", async () => {
+  const e = await fixture("hostname=Goggles-7\n");
+  responder(e);
+  await until("answering", () => stateText(e).includes("hostname=Goggles-7.local"));
+
+  const browse = await ask(e, `${contract.mdns.service}.local`, 12);
+  assert.deepEqual(browse && [browse.answers, browse.additional, browse.types], [1, 3, [12, 33, 16, 1]]);
+  assert.equal(browse!.port, contract.mdns.service_port);
+  assert.deepEqual(browse!.txt, ["txtvers=1", `id=${ID}`]);
+  assert.equal(browse!.address, "127.0.0.1");
+
+  const srv = await ask(e, INSTANCE("goggles-7"), 33);
+  assert.deepEqual(srv && [srv.types, srv.address], [[33, 1], "127.0.0.1"]);
+  assert.deepEqual((await ask(e, INSTANCE("Goggles-7"), 16))?.txt, ["txtvers=1", `id=${ID}`]);
+  assert.equal(await ask(e, INSTANCE("other"), 33), null);
+
+  const all = await ask(e, "_services._dns-sd._udp.local", 12);
+  assert.deepEqual(all && [all.answers, all.additional], [1, 0]);
+  assert.equal(await ask(e, "_other._tcp.local", 12), null);
 });
 
 function cli(e: Env, ...args: string[]) {
@@ -260,7 +319,7 @@ linuxC.test("up fails with the reason when the port is taken, and starts nothing
 });
 
 linuxC.test("usage", () => {
-  const e = { run: TMP, conf: "", env: { PATH: process.env.PATH } } as Env;
+  const e = { run: TMP, conf: "", data: TMP, env: { PATH: process.env.PATH } } as Env;
   const r = cli(e, "start");
   assert.equal(r.status, 2);
   assert.match(r.err, /usage: network_mdns up \| down \| toggle \| status \| run/);

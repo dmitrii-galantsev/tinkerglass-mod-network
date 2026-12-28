@@ -19,6 +19,9 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
@@ -57,6 +60,8 @@ static FILE *g_log;
 static int g_foreground;
 static size_t g_logged;
 static char g_state[1024];
+static char g_id[TG_MDNS_ID_LEN + 1];
+static char g_default[TG_MDNS_HOSTNAME_MAX + 1];
 
 /* the host test (TG_MDNS_HOST_TEST): another port, and the loopback interface counts */
 #ifdef TG_MDNS_HOST_TEST
@@ -132,14 +137,88 @@ static int cfg_value(const char *text, const char *key, char *out, size_t n) {
     return 0;
 }
 
-/* The hostname setting: missing or malformed is the default, empty is none (the responder idles). -1 when the
- * file cannot be read now: the name stays as it is. */
+static int read_small(const char *path, char *b, size_t n) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return -1;
+    ssize_t r = read(fd, b, n - 1);
+    close(fd);
+    if (r < 0) return -1;
+    b[r] = 0;
+    b[strcspn(b, " \t\r\n")] = 0;
+    return (int)r;
+}
+
+/* the serial number where the system tells it: the boot command line, then the property */
+static int read_serial(char *out, size_t n) {
+#ifdef TG_MDNS_HOST_TEST
+    const char *t = getenv("TG_MDNS_SERIAL");
+    if (t && *t) return snprintf(out, n, "%s", t), 0;
+#endif
+    char cmd[4096];
+    int fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
+    ssize_t r = fd >= 0 ? read(fd, cmd, sizeof cmd - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (r > 0) {
+        cmd[r] = 0;
+        static const char key[] = "androidboot.serialno=";
+        for (const char *k = strstr(cmd, key); k; k = strstr(k + 1, key)) {
+            if (k != cmd && k[-1] != ' ') continue;
+            k += sizeof key - 1;
+            snprintf(out, n, "%.*s", (int)strcspn(k, " \t\r\n"), k);
+            if (*out && strcmp(out, "unknown")) return 0;
+        }
+    }
+#ifdef __ANDROID__
+    if (__system_property_get("ro.serialno", out) > 0 && strcmp(out, "unknown")) return 0;
+    if (__system_property_get("ro.boot.serialno", out) > 0 && strcmp(out, "unknown")) return 0;
+#endif
+    return -1;
+}
+
+/* Where the serial number cannot be read: a random id, made once and kept in the mod's data folder (kept for
+ * this run only when that cannot be written). */
+static void stored_id(char *out, size_t n) {
+    char path[256], fresh[17] = "";
+    const char *dir = getenv("TG_DATA_DIR");
+    if (dir && *dir) snprintf(path, sizeof path, "%s/" TG_MDNS_ID_FILE, dir);
+    else snprintf(path, sizeof path, "%s/" TG_NETWORK_MOD "/" TG_MDNS_ID_FILE, TG_PATH_DATA);
+    if (read_small(path, out, n) >= 16) return;
+    unsigned char rnd[8];
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    int got = fd >= 0 && read(fd, rnd, sizeof rnd) == (ssize_t)sizeof rnd;
+    if (fd >= 0) close(fd);
+    if (got) for (size_t i = 0; i < sizeof rnd; i++) snprintf(fresh + 2 * i, 3, "%02x", rnd[i]);
+    else snprintf(fresh, sizeof fresh, "%016llx", (unsigned long long)now_ms());
+    int f = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (f >= 0) {
+        int ok = write(f, fresh, 16) == 16;
+        close(f);
+        if (!ok) unlink(path);
+        else say("serial number unknown: random id kept in %s", path);
+    } else if (errno == EEXIST && read_small(path, out, n) >= 16) {
+        return;
+    } else {
+        say("serial number unknown and %s not writable (%s): the default name lasts until the next start", path, strerror(errno));
+    }
+    snprintf(out, n, "%s", fresh);
+}
+
+/* the part of the default name that differs between goggles, and the default name itself */
+static void identify(void) {
+    char serial[128] = "";
+    if (read_serial(serial, sizeof serial) < 0) stored_id(serial, sizeof serial);
+    mdns_short_id(serial, g_id);
+    snprintf(g_default, sizeof g_default, "%s-%s", TG_MDNS_HOSTNAME_PREFIX, g_id);
+}
+
+/* The hostname setting: missing, auto or malformed is the default name, empty is none (the responder idles). -1
+ * when the file cannot be read now: the name stays as it is. */
 static int read_hostname(char *out, size_t n) {
     char path[256], text[CONFIG_MAX], v[TG_MDNS_HOSTNAME_MAX + 2];
     const char *env = getenv("TG_CONFIG_FILE");
     if (env && *env) snprintf(path, sizeof path, "%s", env);
     else snprintf(path, sizeof path, "%s/" TG_NETWORK_MOD ".conf", TG_PATH_CONFIG);
-    snprintf(out, n, "%s", TG_MDNS_DEFAULT_HOSTNAME);
+    snprintf(out, n, "%s", g_default);
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
     ssize_t r = read(fd, text, sizeof text - 1);
@@ -148,7 +227,7 @@ static int read_hostname(char *out, size_t n) {
     text[r] = 0;
     if (cfg_value(text, "hostname", v, sizeof v)) {
         if (!*v) out[0] = 0;
-        else if (mdns_hostname_ok(v)) snprintf(out, n, "%s", v);
+        else if (strcmp(v, TG_MDNS_HOSTNAME_AUTO) && mdns_hostname_ok(v)) snprintf(out, n, "%s", v);
     }
     return 0;
 }
@@ -261,13 +340,13 @@ static void join_group(iface_t *f) {
 
 static void goodbye(const iface_t *f, const char *host) {
     uint8_t b[PACKET_MAX];
-    size_t n = mdns_announce(host, f->addr, 0, b, sizeof b);
+    size_t n = mdns_announce(host, g_id, f->addr, 0, b, sizeof b);
     if (n && f->sent) send_group(f, b, n);
 }
 
 static void announce(iface_t *f, long long now) {
     uint8_t b[PACKET_MAX];
-    size_t n = mdns_announce(g_host, f->addr, TG_MDNS_TTL, b, sizeof b);
+    size_t n = mdns_announce(g_host, g_id, f->addr, TG_MDNS_TTL, b, sizeof b);
     if (n && send_group(f, b, n) < 0) {
         if (!f->send_failed) say("%s: cannot announce %s.%s: %s", f->name, g_host, TG_MDNS_DOMAIN, strerror(errno));
         f->send_failed = 1;
@@ -389,7 +468,7 @@ static void serve(long long now) {
             }
         if (!f || (from.sin_addr.s_addr & f->mask) != (f->addr & f->mask)) continue;
         int unicast;
-        size_t r = mdns_answer(buf, (size_t)n, g_host, f->addr, ntohs(from.sin_port) != test_port(), out, sizeof out, &unicast);
+        size_t r = mdns_answer(buf, (size_t)n, g_host, g_id, f->addr, ntohs(from.sin_port) != test_port(), out, sizeof out, &unicast);
         if (!r) continue;
         if (unicast) {
             if (now - window >= 1000) { window = now; unicasts = 0; }
@@ -436,6 +515,7 @@ int mdns_daemon(int ready_fd, int foreground, int lock_fd) {
         ready(ready_fd, err);
         return 1;
     }
+    identify();
     g_nl = netlink_open();
     if (g_nl < 0) say("no netlink: interface changes are found by the %d ms scan only", TG_MDNS_TICK_MS);
 

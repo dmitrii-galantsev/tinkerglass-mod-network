@@ -7,10 +7,12 @@
 #include <string.h>
 
 #include "mdns.h"
+#include "tg_network_contract.h"
 
 static int failed;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "line %d: %s\n", __LINE__, #c); failed = 1; } } while (0)
 
+#define ID "d87d3d"
 static uint32_t ADDR;
 static unsigned rd16(const uint8_t *p) { return (unsigned)p[0] << 8 | p[1]; }
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)rd16(p) << 16 | rd16(p + 2); }
@@ -46,8 +48,17 @@ static pkt_t query(const char *host, unsigned type, unsigned cls) {
     return p;
 }
 
+/* <a>.<b>.local */
+static pkt_t sd_query(const char *a, const char *b, unsigned type, unsigned cls) {
+    pkt_t p;
+    header(&p, 0, 0, 1);
+    label(&p, a);
+    question(&p, b, "local", type, cls);
+    return p;
+}
+
 static size_t answer(const pkt_t *q, int legacy, uint8_t *out, size_t cap, int *unicast) {
-    return mdns_answer(q->b, q->n, "tinkerglass", ADDR, legacy, out, cap, unicast);
+    return mdns_answer(q->b, q->n, "tinkerglass", ID, ADDR, legacy, out, cap, unicast);
 }
 
 /* the first record after the header and the echoed questions: name length, type, class, ttl, rdata */
@@ -126,7 +137,7 @@ int main(void) {
     p16(&q, 1);
     CHECK(answer(&q, 0, out, sizeof out, &uni) == 0);
     q = query("tinkerglass", 1, 1);
-    CHECK(mdns_answer(q.b, q.n, "", ADDR, 0, out, sizeof out, &uni) == 0);
+    CHECK(mdns_answer(q.b, q.n, "", ID, ADDR, 0, out, sizeof out, &uni) == 0);
 
     /* two questions, the second compressed against the first ("local" at offset 12 + 6) */
     header(&q, 0, 0, 2);
@@ -166,7 +177,7 @@ int main(void) {
     p16(&q, 28);
     p16(&q, 1);
     for (size_t k = 0; k <= q.n; k++) {
-        size_t r2 = mdns_answer(q.b, k, "tinkerglass", ADDR, 0, out, sizeof out, &uni);
+        size_t r2 = mdns_answer(q.b, k, "tinkerglass", ID, ADDR, 0, out, sizeof out, &uni);
         CHECK(k == q.n ? r2 > 0 : r2 == 0);
     }
     header(&q, 0, 0, 1);
@@ -195,17 +206,84 @@ int main(void) {
         size_t len = (seed = seed * 1103515245 + 12345) >> 16 & 255;
         for (size_t j = 0; j < len; j++) noise[j] = (uint8_t)((seed = seed * 1103515245 + 12345) >> 16);
         if (len > 12 && i % 2) { noise[2] &= 0x7f; noise[3] = 0; noise[4] = 0; noise[5] = 1 + (uint8_t)(i % 3); }
-        mdns_answer(noise, len, "tinkerglass", ADDR, i % 5 == 0, out, sizeof out, &uni);
+        mdns_answer(noise, len, "tinkerglass", ID, ADDR, i % 5 == 0, out, sizeof out, &uni);
     }
 
-    /* announcements: the address, or its withdrawal (ttl 0); nothing without a name */
-    n = mdns_announce("tinkerglass", ADDR, 120, out, sizeof out);
+    /* announcements: the service's PTR, SRV and TXT and the address, or their withdrawal (ttl 0); nothing without a name */
+    n = mdns_announce("tinkerglass", ID, ADDR, 120, out, sizeof out);
+    static const uint8_t SERVICE[] = "\x0c_tinkerglass\x04_tcp\x05local";
+    CHECK(n && rd16(out + 2) == 0x8400 && rd16(out + 6) == 4 && rd16(out + 10) == 0);
     r = record(out, 12);
-    CHECK(n && rd16(out + 2) == 0x8400 && rd16(out + 6) == 1 && r.type == 1 && r.cls == 0x8001 && r.ttl == 120 && r.end == n);
-    n = mdns_announce("tinkerglass", ADDR, 0, out, sizeof out);
-    CHECK(n && record(out, 12).ttl == 0);
-    CHECK(mdns_announce("", ADDR, 120, out, sizeof out) == 0);
-    CHECK(mdns_announce("tinkerglass", ADDR, 120, out, 20) == 0);
+    CHECK(r.type == 12 && r.cls == 1 && r.ttl == 120 && !memcmp(out + 12, SERVICE, sizeof SERVICE));
+    r = record(out, r.end);
+    CHECK(r.type == 33 && r.cls == 0x8001 && r.ttl == 120);
+    r = record(out, r.end);
+    CHECK(r.type == 16 && r.cls == 0x8001);
+    r = record(out, r.end);
+    CHECK(r.type == 1 && r.cls == 0x8001 && r.ttl == 120 && !memcmp(r.rdata, &ADDR, 4) && r.end == n);
+    n = mdns_announce("tinkerglass", ID, ADDR, 0, out, sizeof out);
+    for (size_t o = 12, i = 0; n && i < 4; i++) {
+        r = record(out, o);
+        CHECK(r.ttl == 0);
+        o = r.end;
+    }
+    CHECK(mdns_announce("", ID, ADDR, 120, out, sizeof out) == 0);
+    CHECK(mdns_announce("tinkerglass", ID, ADDR, 120, out, 20) == 0);
+
+    /* DNS-SD: a browse for the type gets the instance, and its SRV, TXT and the address along */
+    static const uint8_t INSTANCE[] = "\x0btinkerglass\x0c_tinkerglass\x04_tcp\x05local";
+    q = sd_query("_tinkerglass", "_tcp", 12, 1);
+    n = answer(&q, 0, out, sizeof out, &uni);
+    CHECK(n && !uni && rd16(out + 6) == 1 && rd16(out + 10) == 3);
+    r = record(out, 12);
+    CHECK(r.type == 12 && r.cls == 1 && r.rdlen == sizeof INSTANCE && !memcmp(r.rdata, INSTANCE, sizeof INSTANCE));
+    r = record(out, r.end);
+    CHECK(r.type == 33 && r.cls == 0x8001 && r.rdlen == 6 + 19 && rd16(r.rdata + 4) == 0 && !memcmp(r.rdata + 6, "\x0btinkerglass\x05local\x00", 19));
+    r = record(out, r.end);
+    CHECK(r.type == 16 && r.rdlen == 10 + 10 && !memcmp(r.rdata, "\x09txtvers=1\x09id=d87d3d", 20));
+    r = record(out, r.end);
+    CHECK(r.type == 1 && !memcmp(r.rdata, &ADDR, 4) && r.end == n);
+    /* ... the same with an empty id: only txtvers */
+    n = mdns_answer(q.b, q.n, "tinkerglass", "", ADDR, 0, out, sizeof out, &uni);
+    r = record(out, record(out, record(out, 12).end).end);
+    CHECK(r.type == 16 && r.rdlen == 10);
+    /* a legacy browse is answered the same, unicast */
+    CHECK(answer(&q, 1, out, sizeof out, &uni) && uni);
+    /* the type enumeration lists the type */
+    header(&q, 0, 0, 1);
+    label(&q, "_services");
+    label(&q, "_dns-sd");
+    question(&q, "_udp", "local", 12, 1);
+    n = answer(&q, 0, out, sizeof out, &uni);
+    CHECK(n && rd16(out + 6) == 1 && rd16(out + 10) == 0);
+    r = record(out, 12);
+    CHECK(r.type == 12 && r.rdlen == sizeof SERVICE);
+    q = sd_query("_other", "_tcp", 12, 1);
+    CHECK(answer(&q, 0, out, sizeof out, &uni) == 0);
+    /* SRV and TXT of the instance, by name, and ANY */
+    for (unsigned type = 16; type <= 255; type = type == 16 ? 33 : type == 33 ? 255 : 256) {
+        header(&q, 0, 0, 1);
+        label(&q, "TinkerGlass");
+        label(&q, "_tinkerglass");
+        question(&q, "_tcp", "local", type, 1);
+        n = answer(&q, 0, out, sizeof out, &uni);
+        CHECK(n && rd16(out + 6) == (type == 255 ? 2 : 1) && rd16(out + 10) == (type == 16 ? 0 : 1));
+        CHECK(record(out, 12).type == (type == 16 ? 16 : 33));
+    }
+    header(&q, 0, 0, 1);
+    label(&q, "other");
+    label(&q, "_tinkerglass");
+    question(&q, "_tcp", "local", 33, 1);
+    CHECK(answer(&q, 0, out, sizeof out, &uni) == 0);
+
+    /* the short id: six hex digits of a salted hash, not the serial number */
+    char id[TG_MDNS_ID_LEN + 1];
+    mdns_short_id("0123456789ABCDEF", id);
+    CHECK(!strcmp(id, "d87d3d"));
+    mdns_short_id("TESTSERIAL123", id);
+    CHECK(!strcmp(id, "ddbde1"));
+    mdns_short_id("", id);
+    CHECK(!strcmp(id, "d32f4f"));
 
     CHECK(mdns_hostname_ok("tinkerglass") && mdns_hostname_ok("a") && mdns_hostname_ok("Goggles-3") && mdns_hostname_ok("3d"));
     char l63[64], l64[65];
