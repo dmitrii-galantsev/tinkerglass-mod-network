@@ -42,6 +42,7 @@ the default.
 | `channel_5g` | `36` | 5 GHz hotspot channel: `36`, `40`, `44`, `48` |
 | `band` | `24` | join scanning and association only: `both`, `5low`, `5`, `24` (below) |
 | `country` | `US` | 5 GHz hotspot country; a saved ISO country code wins, empty uses the default |
+| `hostname` | `auto` | the mDNS name, `<hostname>.local` ([mDNS](#mdns)): `auto` (also a missing or malformed value) is `tinkerglass-<id>`, a saved id or else the last four hex digits of the Wi-Fi MAC; otherwise 1 to 63 letters, digits or hyphens, none at either end; empty announces nothing. Applies live, to the mDNS switch only. `tg network` does not take `--hostname`: set it with `tg config network hostname=<name>` or in the web panel |
 
 They apply at once: while a link is up, its holder sees a change of the mode or of the settings that
 mode uses, takes the link down and runs `up` again; a link that is down
@@ -285,8 +286,61 @@ daemons, because `wifi_down()` stops every daemon recorded in the run directory 
   Retries every `wifi.dhcp_retry_ms` cannot extend the old lease; a missing, malformed or expired
   record takes the link down.
 
+## mDNS
+
+A second switch, **mDNS** (More → tinkerglass → Mods → Network, below the Network switch), makes the goggles
+answer to `<hostname>.local` (setting `hostname`, default `auto`: `tinkerglass-<id>`) with their IPv4 address, so a PC
+reaches them by name instead of an address, and list themselves for DNS-SD, so a PC can find them without knowing
+the name. It does not depend on the Network link: it answers on every interface that is
+up, running, multicast-capable and has an IPv4 address, whether that is the hotspot or joined Wi-Fi (`wlan0`) or
+the USB network (`rndis0`, 192.168.60.2). It is off after a boot, like the Network switch.
+
+- **IPv4 only.** It answers A (and ANY) questions with the address of the interface the question arrived on, never
+  another interface's. A question for AAAA is answered with an NSEC saying the name has no other type, so a resolver
+  does not wait for an IPv6 address; no IPv6 is announced or answered.
+- **A name of their own.** `auto` makes the name `tinkerglass-<id>`; the id is the last four hex digits of the Wi-Fi
+  MAC, the same on every interface. It is read from DJI's copy, `/data/misc/wifi/softmac.bin`, which is there before
+  the Wi-Fi driver loads. (The goggles have no `ro.serialno`, and all of them report the same USB serial.) Without
+  that file the id is random, kept as `device_id` in the mod's data folder; an id kept there wins over the MAC. A name
+  you set replaces it.
+- **DNS-SD (RFC 6763).** Each goggles lists one instance, named like the host, of the service type
+  `_tinkerglass._tcp`: `dns-sd -B _tinkerglass._tcp` (macOS), `avahi-browse -rt _tinkerglass._tcp` (Linux) or
+  `dns-sd -L <name> _tinkerglass._tcp local` give every goggles' name and address, whatever they are called. The
+  SRV record has port 0 (a discovery-only entry, as Apple's `_device-info._tcp`: there is no service behind it, the
+  other mods bring their own ports); the TXT record has `txtvers=1` and `id=<id>`, the same four digits as the
+  default name. A browse is answered with the instance's SRV, TXT and the address along, the type enumeration
+  (`_services._dns-sd._udp.local`) with the type, and the announcements carry PTR, SRV, TXT and A. A web page
+  cannot send mDNS, so the app cannot browse; the goggles show the name on the mDNS row (More → tinkerglass → Mods →
+  Network: `Announcing`, then the name).
+- **Changes are followed.** The interfaces are rescanned every second and at once when the kernel reports a link or
+  address change (netlink): a new interface or address is announced twice, one second apart; an address that goes
+  is withdrawn (a goodbye with TTL 0) while the interface is still there. Stopping withdraws every address.
+  `hostname` is read each second: a rename withdraws the old name and announces the new one, without restarting
+  anything.
+- **A process of its own**, `mods/network/bin/network_mdns`: `toggle` (the switch), `up`, `down`, `status` and `run`
+  (foreground). Its state file `$TG_RUN_ROOT/network/mdns.state` starts with `pid` and `start` like the Network
+  state file, then `tone`, `value` (`Announcing` or `Idle` for an empty name), `hostname` and one
+  `interface=<name>\t<address>` line per interface it answers on. The log is `mdns.log` in the same folder.
+  Up and down, and the stop on SIGTERM, take the process down without leaving the state behind; a state file
+  naming a process that is not a `network_mdns` (a reused pid) is not trusted.
+- **What it does not do.** No probing or conflict resolution: a second device with the same name is not noticed. No
+  known-answer suppression (a reply a peer already has is only redundant), no queries of its own, no DNS-SD subtypes.
+  No random delay of 20 to 120 ms before a browse reply (RFC 6762 6), so the replies of several goggles on one network
+  can collide. Only a sender on the interface's own subnet is answered, a multicast reply leaves out the records that
+  went out on that interface less than a second ago, and unicast ones are limited to 20 a second. A resolver that does
+  not use port 5353 (`dig -p 5353 @224.0.0.251`) gets a unicast reply with a TTL of 10 s.
+- **On the goggles** (Goggles 3, SELinux permissive) it was checked over `rndis0`: resolving, browsing, the goodbye
+  and `up`/`down`. The PC needs an address in 192.168.60.0/24, which the goggles do not hand out. Not checked: Wi-Fi
+  clients and SELinux enforcing. Without netlink the scan alone finds changes, up to a second late (the log says so).
+
+The values are in `contract.json` (`mdns`).
+
 ## Tests
 
+`test/mdns.test.ts`: the packet code on hand-built packets (`test/mdns_driver.c`: questions, NSEC, QU, legacy,
+compressed and malformed input, DNS-SD, announcements), then the program built for the host (`-DTG_MDNS_HOST_TEST`: another
+port, the loopback interface counts) on Linux: answers over UDP, DNS-SD browses, the default name and its stored id, the live rename, `up`/`down`/`toggle`/`status`,
+a stale state file, a taken port.
 `test/network.test.ts` (Linux and a C compiler): the program built for the host with
 `-DTG_WIFI_HOST_TEST`, a fake root (`TG_WIFI_ROOT`) and a command log (`TG_WIFI_DRY_RUN`): configs,
 command order, refusals, board ini, stale daemons, down, the command runner (exit status, timeout,
