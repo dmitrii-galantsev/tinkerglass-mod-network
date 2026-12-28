@@ -470,9 +470,9 @@ run directory); a second press says so and does nothing.
   file, by name, only when it was not there before and nobody holds its lock; a leftover is harmless (the lock
   dies with its holder, `/tmp` is cleared at boot).
 - **Analog**: the call goes through DJI's 2.4 GHz agent (`dji_gfsk_agent`, route host `0x0e03`), which Analog
-  FPV stops while it is on. A sync then fails at once, before any query, with "Analog is on: DJI's 2.4 GHz
-  service, which carries the call, is stopped" when the agent is in fact stopped; on connect it is skipped and
-  logged. Leaving analog brings the agent back within a second.
+  FPV stops while it is on, and Quality of Life while its `rfkill_2g4_gfsk` is on. A sync then fails at once, before
+  any query, with "DJI's 2.4 GHz service, which carries the call, is stopped (by Analog or the 2.4 GHz RF kill)"; on
+  connect it is skipped and logged. The agent is back within a second after either.
 - **What it says**: `clock` in the run directory (`id`, `ok`, `epoch`, `offset_minutes`, `server`, `auto`,
   `error`; the latest sync), with `--id=<id>` also `clock-<id>`, which no later sync overwrites (the caller
   removes it; the oldest go beyond `network.clock_keyed`, 8), a line in `network.log`, and the status: while the link is down the reading is Off with the last
