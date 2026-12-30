@@ -232,8 +232,9 @@ The mod's row and card on the goggles' Home, its line in the LIVE footer and its
 file changes and by the holder each poll, only when its text changes. It names the state's `pid` and
 `start`: hotspot (green, the name, address and how many devices, one `device` line each: complete
 rows of the ARP table on its interface, named from dnsmasq's leases), join (the network, address
-and `signal`'s dBm as bars; amber below `network.weak_dbm`), starting or stopping (amber). While
-the link is down there is no file and Home shows Off. A press that brings nothing up leaves a red file without `pid`
+and `signal`'s dBm as bars; amber below `network.weak_dbm`; the tag reads `public pw` while the
+default hotspot password is in use), starting or stopping (amber). While the link is down there is no file and
+Home shows Off. A press that brings nothing up leaves a red file without `pid`
 that says why and what to do, until the next state change replaces it; the Network page shows it under the switch:
 
 | Cause | Reading | Line under it |

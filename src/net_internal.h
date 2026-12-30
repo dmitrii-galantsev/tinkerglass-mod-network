@@ -86,6 +86,8 @@ int net_ntp(const char *ifname, char *err, size_t n);
  * net_config_mode: the settings as they would be in that mode. */
 void net_config_mode(net_cfg_t *c, net_mode_t mode);
 void net_config(net_cfg_t *c);
+/* the hotspot password a fresh install has (the default of mod.json's ap_psk, which the Panel shows) */
+const char *net_default_psk(void);
 int net_cfg_check(const net_cfg_t *c, char *err, size_t n);
 int net_cfg_same(const net_cfg_t *a, const net_cfg_t *b);
 /* key's value in key=value text (the first line of it); 1 when there */

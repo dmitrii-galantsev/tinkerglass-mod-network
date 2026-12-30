@@ -896,10 +896,14 @@ static void status_publish(int measure) {
     if (k == ST_UP && ap) {
         const char *tone = five ? "amber" : "green";
         int nd = ap_devices(s.ifname, devices, sizeof devices);
+        net_cfg_t cfg;
+        net_config(&cfg);
+        /* the README prints the default password: say so on the card while it is in use */
+        const char *tag = !strcmp(cfg.psk, net_default_psk()) ? "public pw" : "AP";
         n = snprintf(text, sizeof text,
-                     "pid=%ld\nstart=%llu\ntone=%s\nvalue=%s\ndetail=%s%s  ·  %d device%s\nshort=Hotspot\ntag=AP\n"
+                     "pid=%ld\nstart=%llu\ntone=%s\nvalue=%s\ndetail=%s%s  ·  %d device%s\nshort=Hotspot\ntag=%s\n"
                      "glyph=router\npill=router %s -\npill=person %s %d\n%s",
-                     s.pid, s.start, tone, s.ssid, addr, warn, nd, nd == 1 ? "" : "s", tone, nd ? "green" : "grey", nd,
+                     s.pid, s.start, tone, s.ssid, addr, warn, nd, nd == 1 ? "" : "s", tag, tone, nd ? "green" : "grey", nd,
                      devices);
     } else if (k == ST_UP) {
         int rssi = 0, have = measure && is_wifi(&s) && join_rssi(s.ifname, &rssi);
