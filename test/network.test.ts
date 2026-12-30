@@ -815,7 +815,7 @@ test("Home status: the hotspot with its devices, a join with its signal, nothing
   const up = fields(cli(e, "up").out);
   assert.match(file(e, "network.log"), /wifi hotspot: channel 1, the least disturbed \(.*DJI's 2\.4 GHz module on; 1:0 6:0 11:/);
   const holder = `pid=${up.pid}\nstart=${up.start}\n`;
-  assert.equal(statusText(e), `${holder}tone=green\nvalue=Goggles 5\ndetail=192.168.4.1  ·  0 devices\nshort=Hotspot\ntag=AP\n` +
+  assert.equal(statusText(e), `${holder}tone=green\nvalue=Goggles 5\ndetail=192.168.4.1  ·  0 devices\nshort=Hotspot\ntag=public pw\n` +
     "glyph=router\npill=router green -\npill=person grey 0\n");
   mkdirSync(join(e.root, "proc/net"), { recursive: true });
   writeFileSync(join(e.root, "proc/net/arp"), "IP address       HW type     Flags       HW address            Mask     Device\n" +
@@ -825,7 +825,7 @@ test("Home status: the hotspot with its devices, a join with its signal, nothing
     "10.0.0.2         0x1         0x2         aa:bb:cc:dd:ee:04     *        rndis0\n");
   writeFileSync(join(e.run, "dnsmasq.leases"), "1764940000 aa:bb:cc:dd:ee:01 192.168.4.60 laptop 01:aa\n1764940000 aa:bb:cc:dd:ee:03 192.168.4.62 * *\n");
   await until("devices on Home", () => statusText(e).includes("device="));
-  assert.equal(statusText(e), `${holder}tone=green\nvalue=Goggles 5\ndetail=192.168.4.1  ·  2 devices\nshort=Hotspot\ntag=AP\n` +
+  assert.equal(statusText(e), `${holder}tone=green\nvalue=Goggles 5\ndetail=192.168.4.1  ·  2 devices\nshort=Hotspot\ntag=public pw\n` +
     "glyph=router\npill=router green -\npill=person green 2\ndevice=192.168.4.60\tlaptop\ndevice=192.168.4.62\t\n");
   cli(e, "down");
   assert.ok(!existsSync(statusFile(e)), "down: Home shows the idle reading");
@@ -846,7 +846,7 @@ test("Home status: the hotspot with its devices, a join with its signal, nothing
 
 test("Home status warns while 5 GHz is selected: a 5 GHz hotspot, a join band other than 24", async () => {
   const warn = "  ·  5 GHz may disturb DJI and analog";
-  const e = fakeRoot({ conf: "mode=hotspot\nap_ssid=Goggles 5\nhotspot_5g=1\nchannel_5g=36\ncountry=US\n" });
+  const e = fakeRoot({ conf: "mode=hotspot\nap_ssid=Goggles 5\nap_psk=secret123\nhotspot_5g=1\nchannel_5g=36\ncountry=US\n" });
   const up = fields(cli(e, "up").out);
   assert.equal(statusText(e), `pid=${up.pid}\nstart=${up.start}\ntone=amber\nvalue=Goggles 5\ndetail=192.168.4.1${warn}  ·  0 devices\n` +
     "short=Hotspot\ntag=AP\nglyph=router\npill=router amber -\npill=person grey 0\n");
@@ -1890,4 +1890,34 @@ test("tg: a switch with a value is refused before anything reaches the goggles",
     assert.match(r.stderr + r.stdout, why);
   }
   assert.ok(!existsSync(calls), "adb was called");
+});
+
+test("portal: the hotspot card says tag=public pw only while the default password is in use", () => {
+  const pub = fakeRoot({ conf: "mode=ap\n" });
+  cli(pub, "up");
+  assert.match(statusText(pub), /^tag=public pw$/m);
+  cli(pub, "down");
+  const own = fakeRoot({ conf: "mode=ap\nap_psk=secret123\n" });
+  cli(own, "up");
+  assert.match(statusText(own), /^tag=AP$/m);
+  cli(own, "down");
+});
+
+test("portal: the default password is one source: mod.json's default, which the program compares the card's tag against", () => {
+  const def = manifest.config.ap_psk.default;
+  const e = fakeRoot({ conf: `mode=ap\nap_psk=${def}\n` });
+  cli(e, "up");
+  assert.match(statusText(e), /^tag=public pw$/m);
+  cli(e, "down");
+  const f = fakeRoot({ conf: `mode=ap\nap_psk=${def}2\n` });
+  cli(f, "up");
+  assert.match(statusText(f), /^tag=AP$/m);
+  cli(f, "down");
+  const open = fakeRoot({ conf: "mode=ap\nap_psk=\n" });
+  cli(open, "up");
+  assert.match(statusText(open), /^tag=AP$/m, "an open hotspot is not the public password");
+  cli(open, "down");
+  const sources = readFileSync(join(SRC, "net_cli.c"), "utf8");
+  assert.doesNotMatch(sources, /"tinkerglass"/, "no second literal of the default in the status code");
+  assert.deepEqual(drive(fakeRoot(), "config")[0].match(/psk=(\S*)/)![1], def);
 });
