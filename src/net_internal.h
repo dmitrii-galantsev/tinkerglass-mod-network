@@ -78,6 +78,9 @@ static inline int wifi_dry_run(void) { return 0; }
 /* net_cli.c */
 int net_cli(int argc, char **argv);
 
+/* net_ntp.c: sets the goggles' clock over the network joined on ifname; -1 with the reason */
+int net_ntp(const char *ifname, char *err, size_t n);
+
 /* net_config.c: $TG_CONFIG_FILE (config/network.conf); a missing or malformed value keeps the default.
  * net_config_mode: the settings as they would be in that mode. */
 void net_config_mode(net_cfg_t *c, net_mode_t mode);
@@ -149,6 +152,8 @@ int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_keep(void);
 /* wpa_supplicant reports wpa_state=COMPLETED */
 int join_associated(const char *ifname);
+/* the router DHCP named for the joined network; -1 when it named none */
+int join_router(const char *ifname, char *out, size_t n);
 /* the frequency (MHz) wpa_supplicant reports the join on, 0 when it reports none; lo and hi: the channel it
  * occupies (its width around its centre, signal_poll), else 20 MHz around it */
 int join_freq(const char *ifname, int *lo, int *hi);
@@ -191,7 +196,7 @@ void wifi_signal(const char *mode, const char *ifname, const char *peer, wifi_si
 int poll_span(const char *text, int *mhz, int *lo, int *hi);
 
 /* wifi_dhcp.c: udhcpc runs this program as its script: the exit status for the event in argv[1], or -1
- * when it is none. The lease it got, in the run dir: "<interface> <address> <seconds> <sys_ms() then>". */
+ * when it is none. The lease it got, in the run dir: "<interface> <address> <seconds> <sys_ms() then> <router>", the router "-" without one. */
 #define DHCP_LEASE_FILE "dhcp.lease"
 int wifi_dhcp_event(int argc, char **argv);
 

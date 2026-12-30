@@ -453,6 +453,9 @@ test("the lease: the script records it, the holder renews the same address at ha
   driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600" }, "dhcp", "bound");
   const [ifname, ip, secs] = file(e, "dhcp.lease").trim().split(" ");
   assert.deepEqual([ifname, ip, secs], ["wlan0", "192.168.1.50", "3600"]);
+  assert.match(file(e, "dhcp.lease"), / -\n$/, "no router");
+  driveEnv(e, { interface: "wlan0", ip: "192.168.1.50", lease: "3600", router: "192.168.1.1 192.168.1.2" }, "dhcp", "bound");
+  assert.match(file(e, "dhcp.lease"), / 192\.168\.1\.1\n$/, "the first router, for network ntp");
   // not yet half way: nothing runs
   assert.deepEqual(drive(e, "keep"), ["rc=1"]);
   assert.equal(commands(e).filter((l) => l.includes("udhcpc")).length, 0);
@@ -1826,7 +1829,7 @@ test("CLI: a down resets the interface of a holder that died during its wait, be
 });
 
 test("tg: a switch with a value is refused before anything reaches the goggles", () => {
-  const tg = join(HERE, "../../../tg");
+  const tg = join(HERE, "../../../bin/tg.js");
   // every adb call is recorded and fails: none may happen
   const calls = join(TMP, "adb.calls"), adb = join(TMP, "fake-adb");
   writeFileSync(adb, `#!/bin/sh\necho "$@" >> "${calls}"\nexit 1\n`, { mode: 0o755 });

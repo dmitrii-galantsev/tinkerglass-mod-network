@@ -131,6 +131,7 @@ network down --holder=PID:START   take it down only if that holder (as `up` prin
 network status [--json]
 network signal [--json] [--peer IP]   the link's signal strength, as JSON
 network toggle                    the menu entry: down when up, else up
+network ntp                       set the goggles' clock from the internet (below, Set clock)
 ```
 
 Run it with the environment of a mod's program (`TG_RUN_DIR` = `$TG_RUN_ROOT/network`,
@@ -285,6 +286,25 @@ daemons, because `wifi_down()` stops every daemon recorded in the run directory 
   A renewal counts only when the script refreshes the record, not on udhcpc's exit status alone.
   Retries every `wifi.dhcp_retry_ms` cannot extend the old lease; a missing, malformed or expired
   record takes the link down.
+
+## Set clock
+
+**Set clock** (More → tinkerglass → Mods → Network, or `network ntp`) takes the time from a public NTP server and
+sets the goggles' clock with the platform's `tg_clock_set_at` (SDK 1.10.0), which also keeps it while the goggles are
+off. NTP has no time zone, so the goggles keep theirs: set it once with `tg clock sync` or "Sync clock" in the app.
+The status card below the button says for a few seconds that the clock was set, or why not; so does `network.log`.
+
+- It needs a joined network with internet access. The hotspot has none.
+- A join adds no default route, and the goggles have no resolver. So the servers are fixed addresses
+  (`ntp.servers` in `contract.json`, time.cloudflare.com's), and each gets a route of its own through the network's
+  router while it is asked. Everything else on the goggles stays offline.
+- One request a server, checked as RFC 4330 asks: only the server's own address, the echo of 8 random bytes, a
+  server that has the time, and a date from 2026-12-28 to 20 years later.
+- It runs only when pressed, never on connecting: the time jumps, so not while recording or flying.
+- The Goggles 3 save the time through DJI's 2.4 GHz service. Set while that is stopped, as with Analog on, it is lost
+  at the next restart unless the service runs again before.
+- **On the goggles** (one Goggles 3, fw 01.00.1600, 2026-12-28) over a home Wi-Fi network it corrected a
+  clock 10 minutes ahead and left no route behind, once from a shell and once with the button.
 
 ## mDNS
 

@@ -169,6 +169,9 @@
     Watch Screen Cast with <code>tg screencast --discover</code>; its stream has no password, so anyone on this network can watch it.
   </p>
 
+  <h4 id="network-clock">Clock</h4>
+  <p class="small muted">With a network joined, More → tinkerglass → Mods → Network → Set clock takes the time from the internet and keeps the goggles' time zone. The time jumps: not while recording or flying.</p>
+
   <h4 id="network-mdns">mDNS</h4>
   <label class="small field mode">Name
     <input id="network-hostname" type="text" maxlength={LIMITS.hostnameMax} value={shown("hostname")} disabled={locked} autocomplete="off" spellcheck="false"

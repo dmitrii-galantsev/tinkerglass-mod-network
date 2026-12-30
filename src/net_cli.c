@@ -991,6 +991,40 @@ static int peer_ok(const char *p) {
     return n > 0 && n < 16 && strspn(p, "0123456789.") == n;
 }
 
+/* The answer to a press on the goggles, on the mod's status card for a while: the holder writes its own over it. Under our
+ * pid, so nothing is left if we die. */
+static void ntp_show(const char *tone, const char *value, const char *detail) {
+    const char *by = getenv("TG_LAUNCHED_BY");
+    if (!by || strcmp(by, "menu")) return;
+    char p[NET_PATH_MAX], self[64], text[TG_HOME_STATUS_MAX], old[TG_HOME_STATUS_MAX];
+    sys_run_path(p, sizeof p, TG_HOME_STATUS);
+    tg_status_self(self, sizeof self);
+    const int n = snprintf(text, sizeof text, "%stone=%s\nvalue=%s\ndetail=%s\nshort=Clock\n", self, tone, value, detail);
+    if (n < 0 || (size_t)n >= sizeof text) return;
+    for (int i = 0; i < TG_NTP_SHOW_MS / 200; i++) {
+        if (sys_read(p, old, sizeof old) != n || strcmp(old, text)) tg_status_store(p, text);
+        usleep(200000);
+    }
+    status_publish(0);
+}
+
+/* the clock jumps: only when asked, never on connecting */
+static int cmd_ntp(void) {
+    state_t s;
+    char err[300] = "";
+    log_open();
+    if (state_live(&s) != ST_UP || strcmp(s.mode, "join"))
+        snprintf(err, sizeof err, "join a network first (Mode: join, then the Network switch)");
+    else if (!net_ntp(s.ifname, err, sizeof err)) {
+        say("clock set from the internet");
+        ntp_show("green", "Clock set", "From the internet");
+        return 0;
+    }
+    say("clock not set: %s", err);
+    ntp_show("red", "Clock not set", err);
+    return EXIT_FAIL;
+}
+
 static int cmd_toggle(void) {
     state_t s;
     return state_live(&s) != ST_NONE ? cmd_down(NULL) : cmd_up(NULL, 0, -1);
@@ -1009,6 +1043,7 @@ int net_cli(int argc, char **argv) {
     state_t want;
     if (!strcmp(cmd, "down") && argc == 3 && parse_holder(argv[2], &want) == 0) return cmd_down(&want);
     if (!strcmp(cmd, "toggle") && argc == 2) return cmd_toggle();
+    if (!strcmp(cmd, "ntp") && argc == 2) return cmd_ntp();
     if (!strcmp(cmd, "status") && argc == 2) return cmd_status(0);
     if (!strcmp(cmd, "status") && argc == 3 && !strcmp(argv[2], "--json")) return cmd_status(1);
     if (!strcmp(cmd, "signal")) {
@@ -1021,6 +1056,6 @@ int net_cli(int argc, char **argv) {
         }
         if (ok) return cmd_signal(peer);
     }
-    fprintf(stderr, "usage: network up [hotspot|join] | down [--holder=PID:START] | status [--json] | signal [--json] [--peer <ip>] | toggle\n");
+    fprintf(stderr, "usage: network up [hotspot|join] | down [--holder=PID:START] | status [--json] | signal [--json] [--peer <ip>] | toggle | ntp\n");
     return EXIT_USAGE;
 }
