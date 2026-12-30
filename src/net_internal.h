@@ -24,6 +24,7 @@ typedef struct {
     int channel;                /* ap only: channel_5g when set, else channel (0: automatic) */
     wifi_band_t band;
     char country[3];            /* a 5 GHz hotspot's regulatory country (hostapd country_code); "" when unset */
+    int portal;                 /* the captive portal (port 80, and DNS in ap); 0 is the link without it */
 } net_cfg_t;
 
 typedef struct {
@@ -75,9 +76,10 @@ static inline int wifi_dry_run(void) {
 static inline int wifi_dry_run(void) { return 0; }
 #endif
 
-/* net_cli.c; net_log: a line in network.log (and on stderr) */
+/* net_cli.c; net_log: a line in network.log (and on stderr); net_status_refresh: Home's status written again */
 int net_cli(int argc, char **argv);
 void net_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void net_status_refresh(void);
 
 /* net_ntp.c: sets the goggles' clock over the network joined on ifname. 0 (err: a route that could not be removed, or
  * empty); -1 not set, 1 sent but not confirmed, both with the reason. stop ends it, without its route. */
@@ -87,6 +89,8 @@ int net_ntp(const char *ifname, const volatile sig_atomic_t *stop, char *err, si
  * net_config_mode: the settings as they would be in that mode. */
 void net_config_mode(net_cfg_t *c, net_mode_t mode);
 void net_config(net_cfg_t *c);
+/* the config file it reads: TG_CONFIG_FILE or config/network.conf (the portal reads the control PIN from it) */
+void net_config_path(char *out, size_t n);
 /* the hotspot password a fresh install has (the default of mod.json's ap_psk, which the Panel shows) */
 const char *net_default_psk(void);
 int net_cfg_check(const net_cfg_t *c, char *err, size_t n);
@@ -126,6 +130,8 @@ pid_t proc_find(const char *comm);
 unsigned long long proc_start(const char *proc, pid_t pid);
 int daemon_alive(const char *comm);
 int daemon_start(const char *comm, const char *const argv[], char *err, size_t n);
+/* one recorded daemon of ours: SIGTERM, SIGKILL after ms; 1 when it was ours and is stopped */
+int daemon_stop(const char *comm, int ms);
 void daemon_pidfile(char *out, size_t n, const char *comm);
 /* stops our daemons (by pidfile, proved by name, start time and config); how many were ours */
 int daemons_stop(int ms);
@@ -134,6 +140,7 @@ int daemons_stop(int ms);
 int iface_find(char *out, size_t n);
 /* the name is one iface_find could pick: interface_prefix + digits, wireless */
 int iface_wifi(const char *ifname);
+int iface_id(const char *ifname, char *out, size_t n);
 int iface_bring(char *out, size_t n, char *err, size_t en);
 int iface_addr(const char *ifname, char *out, size_t n);
 int iface_prefix(const char *ifname);
@@ -149,6 +156,12 @@ int wifi_up(const net_cfg_t *c, const volatile sig_atomic_t *stop, net_addr_t *a
 void wifi_down(void);
 int wifi_alive(const net_cfg_t *c, char *why, size_t n);
 void wifi_adopt(const char *ifname);
+
+/* wifi.c portal wiring: recorded as the fourth daemon; a failed bind or start never fails the link */
+int portal_start(const net_cfg_t *c, const net_addr_t *a, char *err, size_t n);
+int portal_running(void);
+int portal_alive(void);
+int portal_keep(const net_cfg_t *c, const net_addr_t *a);
 
 /* wifi_ap.c, wifi_join.c: a->ifname is set; they set a->ip */
 int ap_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
