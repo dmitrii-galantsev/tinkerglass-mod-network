@@ -8,6 +8,14 @@
 #define TG_NETWORK_WEAK_DBM -70
 #define TG_NETWORK_BAND_RESET_MARK "band-24"
 
+#define TG_NTP_SERVERS_COUNT 2
+#define TG_NTP_SERVERS { "162.159.200.123", "162.159.200.1" }
+#define TG_NTP_PORT 123
+#define TG_NTP_TIMEOUT_MS 3000
+#define TG_NTP_FLOOR_S 1798416000
+#define TG_NTP_SPAN_S 631152000
+#define TG_NTP_SHOW_MS 6000
+
 #define TG_MDNS_STATE_FILE "mdns.state"
 #define TG_MDNS_LOCK_FILE "mdns.lock"
 #define TG_MDNS_LOG_FILE "mdns.log"

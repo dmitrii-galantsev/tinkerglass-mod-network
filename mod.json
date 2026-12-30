@@ -1,6 +1,6 @@
 {
   "schema": 3,
-  "sdk": "^1.1.0",
+  "sdk": "^1.10.0",
   "id": "network",
   "name": "Network",
   "version": "0.5.0",
@@ -20,6 +20,9 @@
   "platforms": {
     "zv902": "1.0.1600"
   },
+  "requires": {
+    "core.hub": "^1.1.0"
+  },
   "default": false,
   "maturity": "beta",
   "assets": [
@@ -30,7 +33,8 @@
   "capabilities": [
     "the Wi-Fi radio (loads the sprdwl driver, runs hostapd or wpa_supplicant, dnsmasq and DHCP, and refuses while DJI's own Wi-Fi is on)",
     "a process of its own that stays while the link is up, and a state file in this mod's run folder",
-    "mDNS: a process of its own that stays while the mDNS switch is on, listens on UDP port 5353 and joins the multicast group 224.0.0.251 on every interface that is up (IPv4 only); reads the Wi-Fi MAC from DJI's /data/misc/wifi/softmac.bin for the default name, or keeps a random id in its data folder without it"
+    "mDNS: a process of its own that stays while the mDNS switch is on, listens on UDP port 5353 and joins the multicast group 224.0.0.251 on every interface that is up (IPv4 only); reads the Wi-Fi MAC from DJI's /data/misc/wifi/softmac.bin for the default name, or keeps a random id in its data folder without it",
+    "Set clock: when pressed, asks a public time server (time.cloudflare.com, UDP port 123) through the joined network and sets the goggles' clock; the time zone stays"
   ],
   "build": {
     "bins": {
@@ -68,6 +72,16 @@
       "priority": 270,
       "kind": "toggle",
       "state": "network/mdns.state"
+    },
+    {
+      "label": "Set clock",
+      "subtitle": "From the internet, over a joined network",
+      "run": "network",
+      "args": [
+        "ntp"
+      ],
+      "priority": 280,
+      "kind": "action"
     }
   ],
   "config": {
