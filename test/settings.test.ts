@@ -33,10 +33,10 @@ test("a password is empty (open) or 8 to 63 printable ASCII characters", () => {
   assert.match(invalid("psk", "pässwört")!, /non-ASCII/);
 });
 
-test("the hotspot channel is 1 to 13 (default 6), channel_5g off or 36 to 48; the mode hotspot or join", () => {
-  assert.equal(DEFAULTS.channel, 6);
-  for (const ok of ["1", "6", "13"]) assert.equal(invalid("channel", ok), null, ok);
-  for (const bad of ["0", "14", "36", "6.5", ""]) assert.match(invalid("channel", bad)!, /must be 1 to 13/, bad);
+test("the hotspot channel is 0 (automatic, the default) to 13, channel_5g off or 36 to 48; the mode hotspot or join", () => {
+  assert.equal(DEFAULTS.channel, 0);
+  for (const ok of ["0", "1", "6", "13"]) assert.equal(invalid("channel", ok), null, ok);
+  for (const bad of ["-1", "14", "36", "6.5", ""]) assert.match(invalid("channel", bad)!, /must be 0 to 13/, bad);
   assert.deepEqual([CHANNELS_5G, DEFAULTS.channel_5g, DEFAULTS.hotspot_5g], [["36", "40", "44", "48"], "36", false]);
   for (const ok of CHANNELS_5G) assert.equal(invalid("channel_5g", ok), null, ok);
   for (const bad of ["52", "149", "6", ""]) assert.match(invalid("channel_5g", bad)!, /must be 36, 40, 44, 48/, bad);
@@ -73,7 +73,8 @@ test("the join band does not restrict the hotspot and leaving country empty is v
 test("stored values read as the program reads them", () => {
   assert.deepEqual(fromConfig({}), DEFAULTS);
   assert.deepEqual(fromConfig({ mode: "join", ssid: "home", psk: "", channel: "20", channel_5g: "44", band: "5low", country: "JP" }),
-    { mode: "join", ssid: "home", psk: "", ap_ssid: DEFAULTS.ap_ssid, ap_psk: DEFAULTS.ap_psk, hotspot_5g: false, channel: 13, channel_5g: "44", band: "5low", country: "JP", hostname: DEFAULTS.hostname });
+    { mode: "join", ssid: "home", psk: "", ap_ssid: DEFAULTS.ap_ssid, ap_psk: DEFAULTS.ap_psk, hotspot_5g: false, channel: 13, channel_5g: "44", band: "5low", country: "JP", portal: false, control_pin: DEFAULTS.control_pin,
+      hostname: DEFAULTS.hostname });
   assert.equal(fromConfig({ mode: "mesh" }).mode, "hotspot");
   assert.equal(fromConfig({ mode: "ap" }).mode, "hotspot", "ap was the stored name of the hotspot");
   assert.equal(fromConfig({ mode: "off" }).mode, "hotspot", "off was a mode until 0.3.0");
@@ -91,6 +92,16 @@ test("stored values read as the program reads them", () => {
   assert.deepEqual(problems({ ...DEFAULTS, mode: "join", ssid: "" }), { ssid: "is needed to join a network" });
 });
 
+test("the welcome page setting is on or off and reads as the program reads it", () => {
+  assert.equal(DEFAULTS.portal, false);
+  for (const ok of ["0", "1", "false", "true", "off", "on"]) assert.equal(invalid("portal", ok), null, ok);
+  assert.match(invalid("portal", "maybe")!, /must be on or off/);
+  assert.equal(fromConfig({}).portal, false);
+  for (const v of ["0", "false", "off"]) assert.equal(fromConfig({ portal: v }).portal, false, v);
+  for (const v of ["1", "true", "on"]) assert.equal(fromConfig({ portal: v }).portal, true, v);
+  assert.deepEqual(toConfig({ portal: false }), { portal: "0" });
+});
+
 test("the mDNS name is a DNS label, empty announces nothing, and a stored bad one reads as the default", () => {
   assert.equal(DEFAULTS.hostname, "auto");
   for (const ok of ["auto", "tinkerglass", "Goggles-3", "a", "3d", "a".repeat(63), ""]) assert.equal(invalid("hostname", ok), null, ok);
@@ -105,4 +116,14 @@ test("the password state", () => {
   assert.equal(pskState(DEFAULTS.ap_psk), "default");
   assert.equal(pskState(""), "open");
   assert.equal(pskState("correct horse"), "set");
+});
+
+test("the control PIN is four digits, default 0000; bad stored values read as the default", () => {
+  assert.equal(DEFAULTS.control_pin, "0000");
+  for (const ok of ["0000", "0042", "9999"]) assert.equal(invalid("control_pin", ok), null, ok);
+  for (const bad of ["", "42", "12345", "12a4", " 000", "0000 ", "١٢٣٤"]) assert.match(invalid("control_pin", bad)!, /must be 4 digits/, bad);
+  assert.equal(fromConfig({}).control_pin, "0000");
+  assert.equal(fromConfig({ control_pin: "1357" }).control_pin, "1357");
+  assert.equal(fromConfig({ control_pin: "12" }).control_pin, "0000");
+  assert.deepEqual(toConfig({ control_pin: "0042" }), { control_pin: "0042" });
 });

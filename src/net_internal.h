@@ -21,9 +21,10 @@ typedef struct {
     cfg_source_t source;
     char ssid[64];
     char psk[96];
-    int channel;                /* ap only: channel_5g when set, else channel */
+    int channel;                /* ap only: channel_5g when set, else channel (0: automatic) */
     wifi_band_t band;
     char country[3];            /* a 5 GHz hotspot's regulatory country (hostapd country_code); "" when unset */
+    int portal;                 /* the captive portal (port 80, and DNS in ap); 0 is the link without it */
 } net_cfg_t;
 
 typedef struct {
@@ -75,13 +76,23 @@ static inline int wifi_dry_run(void) {
 static inline int wifi_dry_run(void) { return 0; }
 #endif
 
-/* net_cli.c */
+/* net_cli.c; net_log: a line in network.log (and on stderr); net_status_refresh: Home's status written again */
 int net_cli(int argc, char **argv);
+void net_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void net_status_refresh(void);
+
+/* net_ntp.c: sets the goggles' clock over the network joined on ifname. 0 (err: a route that could not be removed, or
+ * empty); -1 not set, 1 sent but not confirmed, both with the reason. stop ends it, without its route. */
+int net_ntp(const char *ifname, const volatile sig_atomic_t *stop, char *err, size_t n);
 
 /* net_config.c: $TG_CONFIG_FILE (config/network.conf); a missing or malformed value keeps the default.
  * net_config_mode: the settings as they would be in that mode. */
 void net_config_mode(net_cfg_t *c, net_mode_t mode);
 void net_config(net_cfg_t *c);
+/* the config file it reads: TG_CONFIG_FILE or config/network.conf (the portal reads the control PIN from it) */
+void net_config_path(char *out, size_t n);
+/* the hotspot password a fresh install has (the default of mod.json's ap_psk, which the Panel shows) */
+const char *net_default_psk(void);
 int net_cfg_check(const net_cfg_t *c, char *err, size_t n);
 int net_cfg_same(const net_cfg_t *a, const net_cfg_t *b);
 /* key's value in key=value text (the first line of it); 1 when there */
@@ -119,6 +130,8 @@ pid_t proc_find(const char *comm);
 unsigned long long proc_start(const char *proc, pid_t pid);
 int daemon_alive(const char *comm);
 int daemon_start(const char *comm, const char *const argv[], char *err, size_t n);
+/* one recorded daemon of ours: SIGTERM, SIGKILL after ms; 1 when it was ours and is stopped */
+int daemon_stop(const char *comm, int ms);
 void daemon_pidfile(char *out, size_t n, const char *comm);
 /* stops our daemons (by pidfile, proved by name, start time and config); how many were ours */
 int daemons_stop(int ms);
@@ -127,6 +140,7 @@ int daemons_stop(int ms);
 int iface_find(char *out, size_t n);
 /* the name is one iface_find could pick: interface_prefix + digits, wireless */
 int iface_wifi(const char *ifname);
+int iface_id(const char *ifname, char *out, size_t n);
 int iface_bring(char *out, size_t n, char *err, size_t en);
 int iface_addr(const char *ifname, char *out, size_t n);
 int iface_prefix(const char *ifname);
@@ -143,12 +157,20 @@ void wifi_down(void);
 int wifi_alive(const net_cfg_t *c, char *why, size_t n);
 void wifi_adopt(const char *ifname);
 
+/* wifi.c portal wiring: recorded as the fourth daemon; a failed bind or start never fails the link */
+int portal_start(const net_cfg_t *c, const net_addr_t *a, char *err, size_t n);
+int portal_running(void);
+int portal_alive(void);
+int portal_keep(const net_cfg_t *c, const net_addr_t *a);
+
 /* wifi_ap.c, wifi_join.c: a->ifname is set; they set a->ip */
 int ap_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_up(const net_cfg_t *c, net_addr_t *a, char *err, size_t n);
 int join_keep(void);
 /* wpa_supplicant reports wpa_state=COMPLETED */
 int join_associated(const char *ifname);
+/* the router DHCP named for the joined network; -1 when it named none */
+int join_router(const char *ifname, char *out, size_t n);
 /* the frequency (MHz) wpa_supplicant reports the join on, 0 when it reports none; lo and hi: the channel it
  * occupies (its width around its centre, signal_poll), else 20 MHz around it */
 int join_freq(const char *ifname, int *lo, int *hi);
@@ -191,7 +213,7 @@ void wifi_signal(const char *mode, const char *ifname, const char *peer, wifi_si
 int poll_span(const char *text, int *mhz, int *lo, int *hi);
 
 /* wifi_dhcp.c: udhcpc runs this program as its script: the exit status for the event in argv[1], or -1
- * when it is none. The lease it got, in the run dir: "<interface> <address> <seconds> <sys_ms() then>". */
+ * when it is none. The lease it got, in the run dir: "<interface> <address> <seconds> <sys_ms() then> <router>", the router "-" without one. */
 #define DHCP_LEASE_FILE "dhcp.lease"
 int wifi_dhcp_event(int argc, char **argv);
 

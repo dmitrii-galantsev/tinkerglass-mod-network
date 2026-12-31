@@ -40,6 +40,7 @@ typedef struct {
     long since;
     char band[8];               /* the Wi-Fi band setting the link came up with */
     char country[3];
+    char portal[8];             /* the captive portal's port while it runs; empty with portal off or gone */
 } state_t;
 
 static volatile sig_atomic_t g_stop;
@@ -62,6 +63,15 @@ static void say(const char *fmt, ...) {
         fprintf(g_log, "%lld %s\n", (long long)time(NULL), b);
         fflush(g_log);
     }
+}
+
+void net_log(const char *fmt, ...) {
+    char b[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    say("%s", b);
 }
 
 /* never through a symlink planted in the run dir */
@@ -137,6 +147,7 @@ static int state_read(state_t *s) {
         else if (!strcmp(l, "since")) s->since = strtol(eq, NULL, 10);
         else if (!strcmp(l, "band")) snprintf(s->band, sizeof s->band, "%s", eq);
         else if (!strcmp(l, "country")) snprintf(s->country, sizeof s->country, "%s", eq);
+        else if (!strcmp(l, "portal")) snprintf(s->portal, sizeof s->portal, "%s", eq);
     }
     return s->kind;
 }
@@ -156,8 +167,10 @@ static const char *kind_name(int k) {
 }
 
 static int state_text(char *b, size_t n, const state_t *s) {
-    return snprintf(b, n, "state=%s\nlink=%s\nmode=%s\npid=%ld\nstart=%llu\ninterface=%s\naddress=%s\nssid=%s\nsince=%ld\nband=%s\ncountry=%s\n",
-                    kind_name(s->kind), s->link, s->mode, s->pid, s->start, s->ifname, s->address, s->ssid, s->since, s->band, s->country);
+    return snprintf(b, n,
+                    "state=%s\nlink=%s\nmode=%s\npid=%ld\nstart=%llu\ninterface=%s\naddress=%s\nssid=%s\nsince=%ld\nband=%s\ncountry=%s\nportal=%s\n",
+                    kind_name(s->kind), s->link, s->mode, s->pid, s->start, s->ifname, s->address, s->ssid, s->since, s->band, s->country,
+                    s->portal);
 }
 
 static int state_store(const state_t *s, int exclusive) {
@@ -309,6 +322,7 @@ static int restart(const state_t *me, const char *want, int held, net_mode_t was
              * overrides the name (cmd_up) as it does in hold() */
             char prev[24];
             snprintf(prev, sizeof prev, "--restart=%s", mode_name(was));
+            unsetenv("LD_PRELOAD");
             execl(self, TG_NETWORK_MOD, "up", want ? want : "--restart", want ? prev : (char *)NULL, (char *)NULL);
             _exit(127);
         }
@@ -325,13 +339,28 @@ static int restart(const state_t *me, const char *want, int held, net_mode_t was
 /* the address the link has now, published: a DHCP renewal may have changed it */
 static void publish_address(state_t *me) {
     char ip[INET_ADDRSTRLEN];
-    if (wifi_dry_run() || !me->ifname[0] || iface_addr(me->ifname, ip, sizeof ip) || !strcmp(ip, me->address)) return;
+    if (!me->ifname[0] || iface_addr(me->ifname, ip, sizeof ip) || !strcmp(ip, me->address)) return;
     int lock = lock_take(0, 0);     /* busy: the next poll tries again */
     if (lock < 0) return;
     state_t cur;
     if (state_names(me, &cur) && cur.kind == ST_UP) {
         snprintf(cur.address, sizeof cur.address, "%s", ip);
         if (state_store(&cur, 0) == 0) snprintf(me->address, sizeof me->address, "%s", ip);
+    }
+    close(lock);
+}
+
+/* portal= in the state follows the portal process: empty once it is gone, the port again when it is back */
+static void publish_portal(state_t *me, int on) {
+    char want[sizeof me->portal] = "";
+    if (on) snprintf(want, sizeof want, "%d", TG_NETWORK_PORTAL_PORT);
+    if (!strcmp(want, me->portal)) return;
+    int lock = lock_take(0, 0);     /* busy: the next poll tries again */
+    if (lock < 0) return;
+    state_t cur;
+    if (state_names(me, &cur) && cur.kind == ST_UP) {
+        snprintf(cur.portal, sizeof cur.portal, "%s", want);
+        if (state_store(&cur, 0) == 0) snprintf(me->portal, sizeof me->portal, "%s", want);
     }
     close(lock);
 }
@@ -372,6 +401,11 @@ static void hold(const state_t *held, const net_link_t *link, const net_cfg_t *c
             break;
         }
         publish_address(&me);
+        net_addr_t a = {0};
+        snprintf(a.ifname, sizeof a.ifname, "%s", me.ifname);
+        snprintf(a.ip, sizeof a.ip, "%s", me.address);
+        portal_keep(cfg, &a);
+        publish_portal(&me, cfg->portal && portal_alive());
         status_publish(1);
     }
     int lock;
@@ -595,6 +629,7 @@ static int cmd_up(const char *want, int restarting, int was) {
         }
         snprintf(mine.ifname, sizeof mine.ifname, "%s", addr.ifname);
         snprintf(mine.address, sizeof mine.address, "%s", addr.ip);
+        if (cfg.portal && portal_running()) snprintf(mine.portal, sizeof mine.portal, "%d", TG_NETWORK_PORTAL_PORT);
         if (cfg.mode == NET_AP && cfg.channel > 14) memcpy(mine.country, cfg.country, sizeof mine.country);
         mine.kind = ST_UP;
         mine.starter_pid = starter.pid;
@@ -887,10 +922,14 @@ static void status_publish(int measure) {
     if (k == ST_UP && ap) {
         const char *tone = five ? "amber" : "green";
         int nd = ap_devices(s.ifname, devices, sizeof devices);
+        net_cfg_t cfg;
+        net_config(&cfg);
+        /* the README prints the default password: say so on the card while it is in use */
+        const char *tag = !strcmp(cfg.psk, net_default_psk()) ? "public pw" : "AP";
         n = snprintf(text, sizeof text,
-                     "pid=%ld\nstart=%llu\ntone=%s\nvalue=%s\ndetail=%s%s  ·  %d device%s\nshort=Hotspot\ntag=AP\n"
+                     "pid=%ld\nstart=%llu\ntone=%s\nvalue=%s\ndetail=%s%s  ·  %d device%s\nshort=Hotspot\ntag=%s\n"
                      "glyph=router\npill=router %s -\npill=person %s %d\n%s",
-                     s.pid, s.start, tone, s.ssid, addr, warn, nd, nd == 1 ? "" : "s", tone, nd ? "green" : "grey", nd,
+                     s.pid, s.start, tone, s.ssid, addr, warn, nd, nd == 1 ? "" : "s", tag, tone, nd ? "green" : "grey", nd,
                      devices);
     } else if (k == ST_UP) {
         int rssi = 0, have = measure && is_wifi(&s) && join_rssi(s.ifname, &rssi);
@@ -915,6 +954,8 @@ static void status_publish(int measure) {
     if (sys_read(p, old, sizeof old) == n && !strcmp(old, text)) return;
     tg_status_store(p, text);
 }
+
+void net_status_refresh(void) { status_publish(0); }
 
 static void status_failed(const char *value, const char *why, int exclusive) {
     sys_test_pause("home.fail");
@@ -960,6 +1001,7 @@ static int cmd_status(int json) {
     json_int("since", k != ST_NONE, s.since);
     json_band(band_now(&s, &cfg), &g);
     json_text("country", s.country, ",");
+    json_int("portal", s.portal[0] != 0, s.portal[0] ? atoi(s.portal) : 0);
     json_text("configured", configured, "}\n");
     return 0;
 }
@@ -991,6 +1033,58 @@ static int peer_ok(const char *p) {
     return n > 0 && n < 16 && strspn(p, "0123456789.") == n;
 }
 
+/* The answer to a press on the goggles, on the mod's status card for a while: a link's holder writes its own over it. Under
+ * our pid, so nothing is left if we die. Without a link the card may say why one did not come up: that comes back, and a newer
+ * one stays. */
+static void ntp_show(const char *tone, const char *value, const char *detail) {
+    const char *by = getenv("TG_LAUNCHED_BY");
+    if (!by || strcmp(by, "menu")) return;
+    char p[NET_PATH_MAX], self[64], text[TG_HOME_STATUS_MAX], old[TG_HOME_STATUS_MAX], before[TG_HOME_STATUS_MAX];
+    state_t s;
+    sys_run_path(p, sizeof p, TG_HOME_STATUS);
+    const int had = sys_read(p, before, sizeof before);
+    tg_status_self(self, sizeof self);
+    const int n = snprintf(text, sizeof text, "%stone=%s\nvalue=%s\ndetail=%s\nshort=Clock\n", self, tone, value, detail);
+    if (n < 0 || (size_t)n >= sizeof text) return;
+    tg_status_store(p, text);
+    for (int i = 0; i < TG_NTP_SHOW_MS / 200 && !g_stop; i++) {
+        usleep(200000);
+        if (sys_read(p, old, sizeof old) == n && !strcmp(old, text)) continue;
+        if (state_live(&s) == ST_NONE) return;
+        tg_status_store(p, text);
+    }
+    if (state_live(&s) == ST_NONE && had > 0) tg_status_store(p, before);
+    else status_publish(0);
+}
+
+/* the clock jumps: only when asked, never on connecting */
+static int cmd_ntp(void) {
+    state_t s;
+    char err[300] = "";
+    int rc = -1;
+    log_open();
+    install_handlers();
+    char p[NET_PATH_MAX];       /* held until we end: a second press would take our notice for the card to put back */
+    sys_run_path(p, sizeof p, "ntp.lock");
+    const int lock = open(p, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) < 0) {
+        say("the clock is being set already");
+        return EXIT_FAIL;
+    }
+    if (state_live(&s) != ST_UP || strcmp(s.mode, "join"))
+        snprintf(err, sizeof err, "join a network first (Mode: join, then the Network switch)");
+    else rc = net_ntp(s.ifname, &g_stop, err, sizeof err);
+    if (rc == 0) {
+        say("clock set from the internet");
+        if (*err) say("%s", err);
+        ntp_show("green", "Clock set", "From the internet");
+        return 0;
+    }
+    say("%s: %s", rc > 0 ? "clock not confirmed" : "clock not set", err);
+    if (!g_stop) ntp_show(rc > 0 ? "amber" : "red", rc > 0 ? "Check the clock" : "Clock not set", err);
+    return EXIT_FAIL;
+}
+
 static int cmd_toggle(void) {
     state_t s;
     return state_live(&s) != ST_NONE ? cmd_down(NULL) : cmd_up(NULL, 0, -1);
@@ -1009,6 +1103,7 @@ int net_cli(int argc, char **argv) {
     state_t want;
     if (!strcmp(cmd, "down") && argc == 3 && parse_holder(argv[2], &want) == 0) return cmd_down(&want);
     if (!strcmp(cmd, "toggle") && argc == 2) return cmd_toggle();
+    if (!strcmp(cmd, "ntp") && argc == 2) return cmd_ntp();
     if (!strcmp(cmd, "status") && argc == 2) return cmd_status(0);
     if (!strcmp(cmd, "status") && argc == 3 && !strcmp(argv[2], "--json")) return cmd_status(1);
     if (!strcmp(cmd, "signal")) {
@@ -1021,6 +1116,6 @@ int net_cli(int argc, char **argv) {
         }
         if (ok) return cmd_signal(peer);
     }
-    fprintf(stderr, "usage: network up [hotspot|join] | down [--holder=PID:START] | status [--json] | signal [--json] [--peer <ip>] | toggle\n");
+    fprintf(stderr, "usage: network up [hotspot|join] | down [--holder=PID:START] | status [--json] | signal [--json] [--peer <ip>] | toggle | ntp\n");
     return EXIT_USAGE;
 }
